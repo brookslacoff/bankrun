@@ -89,7 +89,19 @@ function render() {
           ),
     ),
   );
+  fitSlide();
 }
+
+// A rules slide always fits the projector screen: shrink it if it would run off the bottom.
+function fitSlide() {
+  const s = $('.slide.huge');
+  if (!s) return;
+  s.style.zoom = '';
+  const room = window.innerHeight - s.getBoundingClientRect().top - 12;
+  const need = s.getBoundingClientRect().height;
+  if (need > room && room > 200) s.style.zoom = String(Math.max(0.6, room / need));
+}
+window.addEventListener('resize', fitSlide);
 
 function lobby() {
   const ps = playersList(game);

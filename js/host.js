@@ -241,13 +241,16 @@ async function startGame() {
 function showRules() {
   if (game.status !== 'lobby') return;
   if (!plist().length) return toast('Nobody has joined yet.', 'bad');
-  return up({ 'game/status': 'rules', 'game/step': 'rules', 'game/slide': 0 });
+  const freeze = game.crashEdit && game.crashEdit.length === 8 ? {} : { 'game/crashEdit': E.crashNumbersFor(plist().length), 'game/crashFrozen': true };
+  return up({ 'game/status': 'rules', 'game/step': 'rules', 'game/slide': 0, ...freeze });
 }
 function goSlide(i) {
   if (game.status !== 'rules') return;
   return up({ 'game/slide': Math.max(0, Math.min(slideCount - 1, i)) });
 }
-const backToLobby = () => (game.status === 'rules' ? up({ 'game/status': 'lobby', 'game/step': 'lobby', 'game/slide': null }) : null);
+const backToLobby = () => (game.status === 'rules'
+  ? up({ 'game/status': 'lobby', 'game/step': 'lobby', 'game/slide': null, ...(game.crashFrozen ? { 'game/crashEdit': null, 'game/crashFrozen': null } : {}) })
+  : null);
 
 function roundReset(n) {
   return {
@@ -311,7 +314,7 @@ async function lockAndReveal() {
   const before = {};
   const after = {};
   for (const pid of Object.keys(players)) {
-    before[pid] = { account: players[pid].account, pocket: players[pid].pocket, out: players[pid].out };
+    before[pid] = { account: players[pid].account, pocket: players[pid].pocket, out: players[pid].out, bill: players[pid].bill || null };
     after[pid] = { account: res.after[pid].account || 0, pocket: res.after[pid].pocket || 0, out: !!res.after[pid].out };
   }
   await up({
@@ -387,6 +390,8 @@ async function restartGame() {
   const upd = {
     'game/status': 'lobby', 'game/round': 0, 'game/step': 'lobby', 'game/results': null, 'game/reveal': null,
     'game/calling': null, 'game/openKey': null, 'game/timer': null, 'game/paused': null, 'game/crash': null,
+    'game/pausedKey': null, 'game/timerHeld': null, 'game/slide': null,
+    ...(game.crashFrozen ? { 'game/crashEdit': null, 'game/crashFrozen': null } : {}),
     choices: null, hostData: null, private: null,
   };
   for (const p of plist()) {
@@ -532,7 +537,7 @@ function runDriver() {
       scheduled.add(key);
       const pl = enginePlayers()[p.pid];
       setTimeout(() => {
-        if (game?.step === 'choosing' && game.round === r && !choices[rk(r)]?.[p.uid]) be.set(`${G}/choices/${rk(r)}/${p.uid}`, E.botChoice(pl, r, crashesSoFar()));
+        if (game?.step === 'choosing' && !game.paused && game.round === r && !choices[rk(r)]?.[p.uid]) be.set(`${G}/choices/${rk(r)}/${p.uid}`, E.botChoice(pl, r, crashesSoFar()));
       }, 700 + Math.random() * 3500);
     }
   }
@@ -565,7 +570,7 @@ function runDriver() {
           scheduled.add(key);
           const pl = enginePlayers()[pid];
           setTimeout(() => {
-            if (game?.step === 'calling' && game.calling?.index === c.index && !choices[rk(r)]?.[p.uid]) be.set(`${G}/choices/${rk(r)}/${p.uid}`, E.botChoice(pl, r, crashesSoFar()));
+            if (game?.step === 'calling' && !game.paused && game.calling?.index === c.index && !choices[rk(r)]?.[p.uid]) be.set(`${G}/choices/${rk(r)}/${p.uid}`, E.botChoice(pl, r, crashesSoFar()));
           }, 1400 + Math.random() * 1200);
         }
       }
@@ -663,7 +668,9 @@ function sheetRows() {
   rows.push(...gameDetail());
   return rows;
 }
-const gameDetail = () => detailRows(plist(), bills(), game.results);
+const allPlayers = () => Object.entries(game?.players || {}).map(([pid, p]) => ({ pid, ...p }))
+  .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0) || a.pid.localeCompare(b.pid));
+const gameDetail = () => detailRows(allPlayers(), bills(), game.results);
 function toCSV(rows) {
   return rows.map((r) => r.map((v) => {
     const s = safeCell(v);
@@ -805,7 +812,7 @@ function rulesPanel() {
   const last = i >= slideCount - 1;
   return h('div.panel.rules-desk',
     h('p.kicker', 'Rules slideshow · everyone sees this slide'),
-    h('div.slide-frame', slideView(i, { crash: previewCrash(game, plist().length) }, '.small')),
+    h('div.slide-frame', slideView(i, { crash: previewCrash(game, plist().length) }, '.slide-sm')),
     h('div.row.slide-nav',
       h('button.btn', { onclick: () => goSlide(i - 1), disabled: i <= 0 }, '\u2190 Back'),
       h('span.muted', `Slide ${i + 1} of ${slideCount}`),
@@ -1122,7 +1129,7 @@ function settingsTab() {
         onchange: (e) => {
           const next = crash.slice();
           next[i] = Math.max(0, Math.round(+e.target.value / 10) * 10);
-          up(preGame() ? { 'game/crashEdit': next } : { 'game/crash': next });
+          up(preGame() ? { 'game/crashEdit': next, 'game/crashFrozen': null } : { 'game/crash': next });
         },
       })))),
     h('h3', 'Late arrivals'),

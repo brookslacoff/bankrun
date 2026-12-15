@@ -34,12 +34,13 @@ export const SLIDES = [
     body: () => [
       h('div.rule-cards',
         card('stay', 'STAY', 'Leave your money in the bank.',
-          `If the bank is OK, you earn interest: $1 for every $20 in the bank. With $100, that’s ${money(E.interestFor(100))}. It goes in your pocket.`),
+          `If the bank is OK, you earn interest: $1 for every full $20 in the bank. With $100, that’s ${money(E.interestFor(100))}. With $95, it’s ${money(E.interestFor(95))}. It goes in your pocket.`),
         card('withdraw', 'WITHDRAW', `Take ${money(E.withdrawPays(100))} out.`,
-          'It goes in your pocket. Slow and steady. You can keep playing.'),
+          'Or all you have left, if it’s less. It goes in your pocket. No interest this round. You can keep playing.'),
         card('rush', 'RUSH', 'Grab most of your money right now.',
-          `You get 70% of your account. With $100, that’s ${money(E.rushPays(100))}. You lose the rest and you’re out for the rest of the game. Rushers go to the front of the line.`),
+          `Ask for 70% of your account. With $100, that’s ${money(E.rushPays(100))}. If the bank pays you, you lose the rest and you’re done for the game. In secret rounds, rushers go to the front of the line.`),
       ),
+      h('p.small', 'If you don’t pick in time, you count as STAY (or WITHDRAW if your bill is due).'),
     ],
   },
   {
@@ -48,7 +49,7 @@ export const SLIDES = [
     body: (ctx) => [
       h('p.lead', 'A bank lends most of your money out: loans for houses, farms and stores. Only a little cash stays in the vault.'),
       h('div.callout', h('p.callout-label', 'The crash number'), h('p.callout-big', 'The most cash the bank can hand out this round.')),
-      h('p', 'It gets smaller every round. For this game:'),
+      h('p', 'It goes down as the game goes on. For this game:'),
       h('div.crash-strip', ctx.crash.map((c, i) => h('div', h('span', 'Round ' + (i + 1)), h('b', money(c))))),
     ],
   },
@@ -58,7 +59,7 @@ export const SLIDES = [
     body: () => {
       const line = exampleLine();
       return [
-        h('p.lead', 'Rushers go first, then withdrawers. Inside each group the order is random.'),
+        h('p.lead', 'Rushers go first, then withdrawers, in random order. (Rounds 4 and 7 are different.)'),
         h('p.lead', 'The bank pays people one at a time until the next person would go over the crash number.'),
         h('p.ex-title', `Example: the crash number is ${money(EX_CRASH)}. Everyone starts with $100.`),
         h('table.ex-line',
@@ -78,8 +79,8 @@ export const SLIDES = [
     title: 'If the bank fails…',
     body: () => [
       h('ul.big-list',
-        h('li', 'Everyone still in line gets ', h('b', 'nothing'), ' this round.'),
-        h('li', 'Everyone’s bank account is ', h('b', 'cut in half'), `, rounded down to $10. ${money(100)} becomes ${money(E.afterCrash(100))}. ${money(85)} becomes ${money(E.afterCrash(85))}.`),
+        h('li', 'Everyone still in line gets ', h('b', 'nothing'), ' this round. (A rusher who didn’t get paid stays in the game.)'),
+        h('li', 'Everyone’s bank account is ', h('b', 'cut in half'), `, then rounded down to the nearest $10. ${money(100)} becomes ${money(E.afterCrash(100))}. ${money(85)} becomes ${money(E.afterCrash(85))}.`),
         h('li', 'Nobody earns interest.'),
         h('li', 'Money already in your pocket is ', h('b', 'safe'), '.'),
       ),
@@ -90,7 +91,7 @@ export const SLIDES = [
     kicker: 'Secret card',
     title: 'You will get a secret bill card.',
     body: () => [
-      h('p.lead', 'When the game starts, your screen shows a bill card with a round number on it (a round from 2 to 7).'),
+      h('p.lead', 'Everyone here when Round 1 starts gets a bill card on their screen with a round number on it (a round from 2 to 7).'),
       h('p.lead', 'In that round you have a bill to pay, so you ', h('b', 'must take money out'), ': WITHDRAW or RUSH. You can’t STAY.'),
       h('p.lead', 'Nobody else can see your card. Your screen will remind you when it’s due.'),
     ],
@@ -101,7 +102,7 @@ export const SLIDES = [
     body: () => [
       h('ul.big-list',
         h('li', h('b', 'Rounds 2 and 5:'), ' a few people get a secret rumor on their screen. It might be true. It might not.'),
-        h('li', h('b', 'Talk time:'), ' some rounds give you 60 or 90 seconds to talk. Say anything, even bluff. Promises don’t count.'),
+        h('li', h('b', 'Talk time:'), ' some rounds give you 60 or 90 seconds to talk. Say anything, even bluff. Nobody has to keep a promise.'),
         h('li', h('b', 'Silent rounds:'), ' no talking at all. Decide on your own.'),
       ),
     ],
@@ -112,7 +113,7 @@ export const SLIDES = [
     body: () => [
       h('ul.big-list',
         h('li', 'Names are called in a random order.'),
-        h('li', 'When it’s your turn, choose on your screen. ', h('b', 'Everyone sees your choice.')),
+        h('li', 'When it’s your turn, say your choice out loud and pick it on your screen. ', h('b', 'Everyone sees it.'), ' Once you lock it in, you can’t change it.'),
         h('li', 'The line is paid in that same order. No rushing to the front.'),
       ),
     ],
@@ -131,9 +132,9 @@ export const SLIDES = [
     kicker: 'The big idea',
     title: 'Stay calm and everyone wins. Panic and everyone loses.',
     body: () => [
-      h('p.lead', 'If people stay, the bank survives and everyone earns interest.'),
+      h('p.lead', 'If people stay calm, the bank survives and everyone who stays earns interest.'),
       h('p.lead', 'If too many people run for their money at once, the bank fails, and ', h('b', 'even the people who stayed lose money'), '.'),
-      h('div.callout', h('p.callout-label', 'That’s a bank run'), h('p.callout-big', 'Between 1930 and 1933, about 9,000 American banks failed.')),
+      h('div.callout', h('p.callout-label', 'That’s a bank run'), h('p.callout-big', 'Between 1930 and 1933, about 9,000 American banks failed or shut their doors.')),
       h('p', 'Ready? Watch the board.'),
     ],
   },

@@ -18,11 +18,11 @@ export function detailRows(players, bills, results) {
     for (const p of players) {
       const before = res.before?.[p.pid];
       const after = res.after?.[p.pid];
-      if (!before || !after) continue; // joined later or removed
+      if (!before || !after) continue; // joined after this round
       const i = line.findIndex((l) => l.pid === p.pid);
       const l = i >= 0 ? line[i] : null;
       rows.push([
-        r, res.crash, seat[p.pid], p.name, bills?.[p.pid] || '', l ? i + 1 : '',
+        r, res.crash, seat[p.pid], p.name, (before.bill ?? bills?.[p.pid]) || '', l ? i + 1 : '',
         before.account || 0, before.pocket || 0, res.final?.[p.pid] || '', l ? l.amount : '',
         l ? (l.paid ? 'YES' : 'NO') : '', res.interest?.[p.pid] || 0,
         after.account || 0, after.pocket || 0,
