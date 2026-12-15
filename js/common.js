@@ -1,5 +1,5 @@
 // Small DOM and formatting helpers shared by every screen.
-import { ROUNDS, money } from './engine.js';
+import { money } from './engine.js?v=20261214220132';
 export { money };
 
 export const $ = (sel, root = document) => root.querySelector(sel);
@@ -37,7 +37,6 @@ export function mount(root, ...kids) {
 }
 
 export const param = (k) => new URLSearchParams(location.search).get(k);
-export const roundInfo = (n) => ROUNDS[(n || 1) - 1];
 export const rk = (n) => 'r' + n;
 
 export function clock(ms) {

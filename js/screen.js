@@ -1,9 +1,9 @@
-// Projector screen: the front page everyone looks at. Shows nothing secret
-// (no balances, bills or rumor slips) until the final scores.
-import { connect } from './backend.js';
-import * as E from './engine.js';
-import { slideView, previewCrash } from './slides.js';
-import { $, h, mount, money, param, rk, roundInfo, clock, timeLeft, cleanCode, demoBanner, playersList, connectOrExplain } from './common.js';
+// Projector screen: the front page everyone looks at. Shows nothing secret:
+// no balances, no choices, no amounts taken out, never the bank's cash. Final scores appear at the end.
+import { connect } from './backend.js?v=20261214220132';
+import * as E from './engine.js?v=20261214220132';
+import { slideView } from './slides.js?v=20261214220132';
+import { $, h, mount, money, param, clock, timeLeft, cleanCode, demoBanner, playersList, connectOrExplain } from './common.js?v=20261214220132';
 
 const app = $('#app');
 const be = await connectOrExplain(connect, app);
@@ -11,7 +11,6 @@ let game = null;
 let code = cleanCode(param('code'));
 let unsub = null;
 const seenNames = new Set();
-let lastLine = { key: '', shown: 0 };
 
 function askCode(msg = '') {
   const input = h('input.code-input', { placeholder: 'CODE', maxlength: 4, oninput: (e) => (e.target.value = cleanCode(e.target.value)) });
@@ -57,13 +56,12 @@ const joinUrl = () => {
 
 function render() {
   if (!game) return;
-  const i = roundInfo(game.round || 1);
   mount(app,
     demoBanner(be),
     h('main.board',
       h('header.front',
         h('div.front-top',
-          h('span', game.status === 'lobby' ? 'Join the game' : game.status === 'rules' ? 'How to play' : `Round ${game.round} of 8`),
+          h('span', game.status === 'lobby' ? 'Join the game' : game.status === 'rules' ? 'How to play' : game.status === 'ended' ? 'Game over' : `Round ${game.round} of ${E.MAX_ROUNDS}`),
           h('span.front-title', 'The Depositors’ Gazette'),
           h('span', 'Code ', h('b', code)),
         ),
@@ -71,21 +69,12 @@ function render() {
       ),
       game.paused && h('div.paused-bar.big', 'Paused'),
       game.status === 'lobby' ? lobby()
-        : game.status === 'rules' ? h('div.slide-board', slideView(game.slide || 0, { crash: previewCrash(game, playersList(game).length) }, '.huge'))
+        : game.status === 'rules' ? h('div.slide-board', slideView(game.slide || 0, {}, '.huge'))
         : game.status === 'ended' ? finalBoard()
           : h('div.front-body',
-            h('div.dateline', i.year),
-            h('h1.headline', i.title),
-            h('p.deck', i.event),
-            h('div.front-cols',
-              h('div.col-main', stage(i)),
-              h('aside.col-side',
-                h('div.crash-box.huge', h('span.label', 'Crash number'), h('span.figure', money((game.crash || [])[game.round - 1]))),
-                h('p.side-note', `The bank can pay out ${money((game.crash || [])[game.round - 1])} this round. One more dollar and it fails.`),
-                h('div.how-box', h('p.label', 'How you decide'), h('p', i.how)),
-                crashTally(),
-              ),
-            ),
+            h('div.dateline', `Round ${game.round} of ${E.MAX_ROUNDS}`),
+            stage(),
+            roundStrip(),
           ),
     ),
   );
@@ -119,143 +108,52 @@ function lobby() {
   );
 }
 
-function crashTally() {
-  const done = Object.values(game.results || {}).filter((r) => r.applied);
-  if (!done.length) return null;
-  const crashes = done.filter((r) => r.crashed).length;
-  return h('div.tally', h('p.label', 'Class goal: no crash'),
-    h('div.tally-row', [1, 2, 3, 4, 5, 6, 7, 8].map((n) => {
-      const r = game.results?.[rk(n)];
-      return h('span.t' + (r?.applied ? (r.crashed ? '.x' : '.ok') : ''), { title: 'Round ' + n }, n);
-    })),
-    h('p.small', crashes ? `${crashes} crash${crashes > 1 ? 'es' : ''} so far` : 'No crashes so far'));
+// Which rounds are done. Says nothing about money.
+function roundStrip() {
+  const r = game.round || 1;
+  const finished = (n) => n < r || (n === r && game.step === 'results');
+  return h('div.tally',
+    h('p.label', `The class wins if the bank lasts all ${E.MAX_ROUNDS} rounds`),
+    h('div.tally-row', Array.from({ length: E.MAX_ROUNDS }, (_, i) => i + 1).map((n) =>
+      h('span.t' + (finished(n) ? (n === r && game.crashed ? '.x' : '.ok') : ''), { title: 'Round ' + n }, n))),
+  );
 }
 
-function nameMap() { return Object.fromEntries(playersList(game).map((p) => [p.pid, p.name])); }
-
-function stage(i) {
-  const active = playersList(game).filter(E.isActive);
+function stage() {
   switch (game.step) {
     case 'intro':
-      return h('div.stage', h('p.stage-big', 'Listen to the banker.'));
+      return h('div.stage', h('h1.headline', 'Listen to the hosts.'), h('p.deck', 'No talking until the hosts say so.'));
     case 'talk':
-      return h('div.stage', h('p.label', 'Talk time'), game.timer ? h('p.timer.giant', { id: 'screen-timer' }, clock(timeLeft(game.timer, be.now()))) : null,
-        h('p.stage-note', 'Say anything, even bluffs. Promises do not count.'));
+      return h('div.stage', h('h1.headline', 'Talking is allowed'),
+        game.timer ? h('p.timer.giant', { id: 'screen-timer' }, clock(timeLeft(game.timer, be.now()))) : null,
+        h('p.deck', 'Say anything, even bluffs. Promises do not count.'));
     case 'choosing':
-      return h('div.stage', h('p.stage-big', 'Choose now, in secret.'), h('p.stage-note', 'STAY · WITHDRAW · RUSH'));
-    case 'calling':
-    case 'called':
-      return calledStage();
-    case 'paying':
+      return h('div.stage', h('h1.headline', 'Choose now, in secret.'), h('p.deck', 'HOLD · WITHDRAW · RUSH. No talking.'),
+        h('p.stage-note', 'No choice counts as HOLD.'));
     case 'results':
-      return lineStage();
+      return game.crashed
+        ? h('div.stage', h('h1.headline', 'The bank crashed.'), h('p.deck', 'Rushes are paid. Every other account is cut in half. Game over.'), h('div.stamp-wrap', h('div.stamp', 'Bank Failed')))
+        : h('div.stage', h('h1.headline', `Round ${game.round} is over.`), h('p.deck', 'The bank is still open.'));
     default:
       return null;
   }
 }
 
-function runningTotal(order, log, players, crash, upto) {
-  let total = 0;
-  let crashed = false;
-  const rows = [];
-  for (let k = 0; k < upto; k++) {
-    const pid = order[k];
-    const c = log?.[pid];
-    if (!c) { rows.push({ pid, c: null }); continue; }
-    if (c === 'STAY') { rows.push({ pid, c }); continue; }
-    const p = players[pid] || {};
-    const amt = c === 'RUSH' ? E.rushPays(p.account || 0) : E.withdrawPays(p.account || 0);
-    if (!crashed && total + amt > crash) crashed = true;
-    if (!crashed) total += amt;
-    rows.push({ pid, c, amt, unpaid: crashed });
-  }
-  return { rows, total, crashed };
-}
-
-function calledStage() {
-  const c = game.calling || {};
-  const order = c.order || [];
-  const names = nameMap();
-  const crash = (game.crash || [])[game.round - 1] || 0;
-  const upto = game.step === 'called' ? order.length : c.index || 0;
-  const { rows, total, crashed } = runningTotal(order, c.log, game.players || {}, crash, upto);
-  const current = order[c.index];
-  return h('div.stage',
-    game.step === 'calling' && current && h('p.now-calling', 'Now called: ', h('b', names[current])),
-    meter(total, crash, crashed),
-    h('ol.line-list.called', order.map((pid, k) => {
-      const row = rows[k];
-      return h('li' + (k === c.index && game.step === 'calling' ? '.now' : '') + (row?.unpaid ? '.unpaid' : ''),
-        h('span.pos', k + 1), h('span.who', names[pid] || '?'),
-        row ? (row.c ? h('span.tag.' + row.c.toLowerCase(), row.c) : h('span.muted', 'skipped')) : h('span.muted', '…'),
-        row?.amt ? h('span.amt', money(row.amt)) : h('span.amt'));
-    })),
-  );
-}
-
-function meter(total, crash, crashed) {
-  const pct = crash ? Math.min(100, (total / crash) * 100) : 0;
-  return h('div.meter' + (crashed ? '.crashed' : ''),
-    h('div.meter-bar', h('div.meter-fill', { style: { width: pct + '%' } })),
-    h('div.meter-text', h('span', 'Paid out ', h('b', money(total))), h('span', 'of ', money(crash))),
-  );
-}
-
-function lineStage() {
-  const res = game.results?.[rk(game.round)];
-  if (!res) return null;
-  const names = nameMap();
-  const line = res.line || [];
-  const shown = game.step === 'results' ? line.length : game.reveal?.shown || 0;
-  const visible = line.slice(0, shown);
-  const key = game.round + ':' + (game.reveal?.at || '');
-  const prev = lastLine.key === key ? lastLine.shown : 0;
-  lastLine = { key, shown };
-  const total = visible.filter((l) => l.paid).reduce((s, l) => s + l.amount, 0);
-  const crashShown = res.crashed && shown > res.crashIndex;
-  const counts = { STAY: 0, WITHDRAW: 0, RUSH: 0 };
-  Object.values(res.final || {}).forEach((c) => counts[c]++);
-
-  return h('div.stage',
-    h('p.counts', `${counts.RUSH} rush · ${counts.WITHDRAW} withdraw · ${counts.STAY} stay`),
-    meter(total, res.crash, crashShown),
-    line.length === 0 && h('p.stage-big', 'Nobody lined up.'),
-    h('ol.line-list', line.map((l, k) => {
-      const show = k < shown;
-      return h('li' + (show ? (l.paid ? '.paid' : '.unpaid') : '.hidden') + (show && k >= prev ? '.fresh' : ''),
-        h('span.pos', k + 1),
-        h('span.who', show ? names[l.pid] : '· · ·'),
-        show ? h('span.tag.' + l.choice.toLowerCase(), l.choice) : h('span'),
-        h('span.amt', show ? (l.paid ? money(l.amount) : 'nothing') : ''));
-    })),
-    crashShown && h('div.stamp', 'Bank Failed'),
-    game.step === 'results' && h('p.verdict' + (res.crashed ? '.crash' : '.ok'), res.crashed
-      ? 'Every account is cut in half. No interest this round.'
-      : 'Everyone in line was paid. Savers collect interest.'),
-  );
-}
-
 function finalBoard() {
-  const ps = playersList(game).sort((a, b) => E.scoreOf(b) - E.scoreOf(a));
-  const top = ps.length ? E.scoreOf(ps[0]) : 0;
-  const done = Object.values(game.results || {}).filter((r) => r.applied);
-  const crashes = done.filter((r) => r.crashed).length;
+  const o = game.outcome || {};
+  const ps = Object.values(o.scores || {}).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  const top = ps.length ? ps[0].score : 0;
+  const head = o.crashed ? 'The Bank Crashed' : o.rounds >= E.MAX_ROUNDS ? 'The Bank Held' : 'Game Over';
+  const deck = o.crashed ? `The bank failed in Round ${o.crashRound}. Rushes were paid; every other account was cut in half.`
+    : o.rounds >= E.MAX_ROUNDS ? `The bank lasted all ${E.MAX_ROUNDS} rounds. The class wins! Every account is paid in full.`
+      : `The hosts ended the game after Round ${o.rounds}.`;
   return h('div.front-body',
-    h('div.dateline', '1933 · Extra'),
-    h('h1.headline', crashes ? `Bank Failed ${crashes === 1 ? 'Once' : crashes + ' Times'}` : 'The Bank Held'),
-    h('p.deck', crashes ? 'The class did not make it through all eight rounds without a crash.' : 'The class made it through all eight rounds without a crash.'),
+    h('div.dateline', 'Extra'),
+    h('h1.headline', head),
+    h('p.deck', deck),
     h('div.final-cols',
-      h('ol.final.big', ps.map((p) => h('li' + (E.scoreOf(p) === top ? '.win' : ''), { 'data-rank': 1 + ps.filter((q) => E.scoreOf(q) > E.scoreOf(p)).length }, h('span', p.name), h('span.fig', money(E.scoreOf(p)))))),
-      h('div.scroll-x', h('table.ledger.projector',
-        h('thead', h('tr', h('th.l', 'Depositor'), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('th' + (game.results?.[rk(n)]?.crashed ? '.x' : ''), 'R' + n)), h('th', 'Score'))),
-        h('tbody', ps.map((p) => h('tr',
-          h('td.l', p.name),
-          [1, 2, 3, 4, 5, 6, 7, 8].map((n) => {
-            const b = game.results?.[rk(n)]?.applied ? game.results[rk(n)].byPlayer?.[p.pid] : null;
-            return h('td.num', b ? money(b.account) : '');
-          }),
-          h('td.num.b', money(E.scoreOf(p)))))),
-      ), h('p.small.muted', 'Account balance after each round. Red rounds crashed.')),
+      h('ol.final.big', ps.map((p) => h('li' + (p.score === top ? '.win' : ''), { 'data-rank': 1 + ps.filter((q) => q.score > p.score).length }, h('span', p.name), h('span.fig', money(p.score))))),
+      h('p.small.muted', 'Score = pocket + account. Ties share the rank.'),
     ),
   );
 }

@@ -1,17 +1,17 @@
-// The rules slideshow. The host flips slides; students and the projector see the same slide at the same time.
-// Written for 9th graders: short sentences, real numbers, one idea per slide.
-import * as E from './engine.js';
-import { h, money } from './common.js';
+// The rules slideshow. The hosts flip slides; students and the projector see the same slide at the same time.
+// Written for 9th graders: short sentences, one idea per slide.
+// It never shows the real bank's cash: only the hosts know that.
+import * as E from './engine.js?v=20261214220132';
+import { h, money } from './common.js?v=20261214220132';
 
-// The worked example on the "line" slide is computed by the real engine, so it always matches the game.
-const EX_NAMES = ['Ana', 'Ben', 'Cy', 'Dee', 'Eli', 'Fay', 'Gus'];
-const EX_CHOICES = ['RUSH', 'RUSH', 'WITHDRAW', 'WITHDRAW', 'WITHDRAW', 'WITHDRAW', 'WITHDRAW'];
-const EX_CRASH = 200;
-function exampleLine() {
+// The worked example is computed by the real engine with a MADE-UP bank, so it always matches the rules.
+const EX_CASH = 150;
+const EX = [['Ana', 'RUSH'], ['Ben', 'WITHDRAW'], ['Cy', 'WITHDRAW'], ['Dee', 'HOLD'], ['Eli', 'HOLD']];
+function example(dee) {
   const players = {};
   const choices = {};
-  EX_NAMES.forEach((n, i) => { players[n] = { account: 100, pocket: 0 }; choices[n] = EX_CHOICES[i]; });
-  return E.resolveRound({ players, round: 1, crash: EX_CRASH, choices, order: EX_NAMES }).line;
+  for (const [n, c] of EX) { players[n] = { account: 100, pocket: 0 }; choices[n] = n === 'Dee' ? dee : c; }
+  return E.resolveRound({ players, round: 1, cash: EX_CASH, choices });
 }
 
 const card = (cls, name, what, detail) =>
@@ -22,10 +22,10 @@ export const SLIDES = [
     kicker: 'Welcome',
     title: 'It’s 1929. You have $100 in the bank.',
     body: () => [
-      h('p.lead', 'You are a depositor: someone who keeps their savings in a bank.'),
-      h('p.lead', 'We will play 8 rounds, from 1929 to 1933. Each round you decide what to do with your money.'),
+      h('p.lead', 'You are a depositor: someone who keeps their savings in a bank. You start with $100 in the bank and $0 in your pocket.'),
+      h('p.lead', `We play up to ${E.MAX_ROUNDS} rounds. Each round you decide what to do with your money.`),
       h('div.callout', h('p.callout-label', 'Your score at the end'), h('p.callout-big', 'Money in your pocket + money still in the bank')),
-      h('p', 'Most money wins.'),
+      h('p', 'Most money wins. Ties share the win.'),
     ],
   },
   {
@@ -33,98 +33,89 @@ export const SLIDES = [
     title: 'Every round, pick one.',
     body: () => [
       h('div.rule-cards',
-        card('stay', 'STAY', 'Leave your money in the bank.',
-          `If the bank is OK, you earn interest: $1 for every full $20 in the bank. With $100, that’s ${money(E.interestFor(100))}. With $95, it’s ${money(E.interestFor(95))}. It goes in your pocket.`),
-        card('withdraw', 'WITHDRAW', `Take ${money(E.withdrawPays(100))} out.`,
-          'Or all you have left, if it’s less. It goes in your pocket. No interest this round. You can keep playing.'),
-        card('rush', 'RUSH', 'Grab most of your money right now.',
-          `Ask for 70% of your account. With $100, that’s ${money(E.rushPays(100))}. If the bank pays you, you lose the rest and you’re done for the game. In secret rounds, rushers go to the front of the line.`),
+        card('hold', 'HOLD', 'Leave your money in the bank.',
+          `You get ${money(E.HOLD_PAY)} in your pocket every round you hold. But your account is at risk: if the bank crashes, it gets cut in half.`),
+        card('withdraw', 'WITHDRAW', `Move ${money(E.withdrawPays(100))} to your pocket.`,
+          'Or all you have left, if it’s less. No $5 that round. If the bank crashes that round, you don’t get it.'),
+        card('rush', 'RUSH', 'Take everything out now.',
+          `You get 60¢ for every dollar. With $100, that’s ${money(E.rushPays(100))}. You get it even if the bank crashes. Then you are done: your money stays the same for the rest of the game.`),
       ),
-      h('p.small', 'If you don’t pick in time, you count as STAY (or WITHDRAW if your bill is due).'),
+      h('p.small', 'Everyone picks at the same time, in secret. If you don’t pick in time, you count as HOLD.'),
     ],
   },
   {
     kicker: 'The catch',
     title: 'The bank doesn’t keep all the cash.',
-    body: (ctx) => [
-      h('p.lead', 'A bank lends most of your money out: loans for houses, farms and stores. Only a little cash stays in the vault.'),
-      h('div.callout', h('p.callout-label', 'The crash number'), h('p.callout-big', 'The most cash the bank can hand out this round.')),
-      h('p', 'It goes down as the game goes on. For this game:'),
-      h('div.crash-strip', ctx.crash.map((c, i) => h('div', h('span', 'Round ' + (i + 1)), h('b', money(c))))),
+    body: () => [
+      h('p.lead', 'A bank lends most of your money out: loans for houses, farms and stores. Only some cash stays in the vault.'),
+      h('ul.big-list',
+        h('li', 'Every WITHDRAW and RUSH is paid from that cash.'),
+        h('li', 'The cash is ', h('b', 'never refilled'), '.'),
+        h('li', h('b', 'Only the hosts know how much cash is left.'), ' You never find out.'),
+      ),
+      h('div.callout', h('p.callout-label', 'The crash'), h('p.callout-big', 'If one round’s withdrawals add up to more than the cash left, the bank crashes.')),
     ],
   },
   {
-    kicker: 'Getting paid',
-    title: 'Everyone who wants money gets in line.',
+    kicker: 'Each round',
+    title: 'The hosts add up what everyone asked for.',
     body: () => {
-      const line = exampleLine();
+      const ok = example('HOLD');
+      const bad = example('RUSH');
       return [
-        h('p.lead', 'Rushers go first, then withdrawers, in random order. (Rounds 4 and 7 are different.)'),
-        h('p.lead', 'The bank pays people one at a time until the next person would go over the crash number.'),
-        h('p.ex-title', `Example: the crash number is ${money(EX_CRASH)}. Everyone starts with $100.`),
+        h('p.lead', 'There is no line. All the WITHDRAW and RUSH money of the round is added together.'),
+        h('p.ex-title', `Made-up example: pretend the bank has ${money(EX_CASH)} left. Everyone has $100.`),
         h('table.ex-line',
-          h('thead', h('tr', h('th', '#'), h('th.l', 'Name'), h('th.l', 'Choice'), h('th', 'Asks for'), h('th', 'Bank has paid'), h('th.l', ''))),
-          h('tbody', line.map((l, i) => h('tr' + (l.paid ? '' : '.unpaid'),
-            h('td', i + 1), h('td.l', l.pid), h('td.l', h('span.tag.' + l.choice.toLowerCase(), l.choice)),
-            h('td', money(l.amount)),
-            h('td', l.paid ? money(l.totalAfter) : '—'),
-            h('td.l', l.paid ? 'Paid' : (i === line.findIndex((x) => !x.paid) ? `Would make ${money(l.totalAfter + l.amount)}. Too much! Bank fails.` : 'Gets nothing'))))),
+          h('thead', h('tr', h('th.l', 'Name'), h('th.l', 'Choice'), h('th', 'Asks for'))),
+          h('tbody', EX.map(([n]) => h('tr',
+            h('td.l', n), h('td.l', h('span.tag.' + ok.final[n].toLowerCase(), ok.final[n])),
+            h('td', ok.byPlayer[n].ask ? money(ok.byPlayer[n].ask) : '—')))),
         ),
-        h('p.small', `Eli makes it to exactly ${money(EX_CRASH)}. That’s OK. Going over is what breaks the bank.`),
+        h('p', `Total asked: ${money(ok.total)}. That’s not more than ${money(EX_CASH)}, so `, h('b', 'everyone is paid'), ` and Dee and Eli get ${money(E.HOLD_PAY)} each.`),
+        h('p', 'But if Dee had rushed too, the total would be ', h('b', money(bad.total)), `. That’s more than ${money(EX_CASH)}: `, h('b', 'the bank crashes.')),
       ];
     },
   },
   {
     kicker: 'When it goes wrong',
-    title: 'If the bank fails…',
+    title: 'If the bank crashes, the game is over.',
     body: () => [
       h('ul.big-list',
-        h('li', 'Everyone still in line gets ', h('b', 'nothing'), ' this round. (A rusher who didn’t get paid stays in the game.)'),
-        h('li', 'Everyone’s bank account is ', h('b', 'cut in half'), `, then rounded down to the nearest $10. ${money(100)} becomes ${money(E.afterCrash(100))}. ${money(85)} becomes ${money(E.afterCrash(85))}.`),
-        h('li', 'Nobody earns interest.'),
+        h('li', h('b', 'RUSH'), ' players still get their rush (60¢ per dollar).'),
+        h('li', h('b', 'WITHDRAW'), ' players don’t get paid that round.'),
+        h('li', 'Everyone else’s bank account is ', h('b', 'cut in half'), `: ${money(100)} becomes ${money(E.afterCrash(100))}.`),
+        h('li', h('b', 'HOLD'), ` players still get their ${money(E.HOLD_PAY)} for that round.`),
         h('li', 'Money already in your pocket is ', h('b', 'safe'), '.'),
       ),
-      h('div.callout.good', h('p.callout-label', 'If the bank does NOT fail'), h('p.callout-big', 'Everyone who stayed earns interest.')),
     ],
   },
   {
-    kicker: 'Secret card',
-    title: 'You will get a secret bill card.',
-    body: () => [
-      h('p.lead', 'Everyone here when Round 1 starts gets a bill card on their screen with a round number on it (a round from 2 to 7).'),
-      h('p.lead', 'In that round you have a bill to pay, so you ', h('b', 'must take money out'), ': WITHDRAW or RUSH. You can’t STAY.'),
-      h('p.lead', 'Nobody else can see your card. Your screen will remind you when it’s due.'),
-    ],
+    kicker: 'Money card',
+    title: 'What each choice pays',
+    body: () => {
+      const amounts = [100, 80, 60, 40, 20];
+      return [
+        h('table.rounds-table',
+          h('thead', h('tr', h('th.l', 'In your account'), amounts.map((a) => h('th', money(a))))),
+          h('tbody',
+            h('tr', h('td.l', h('b', 'HOLD'), ' pays (into your pocket)'), amounts.map((a) => h('td', money(E.holdPays(a))))),
+            h('tr', h('td.l', h('b', 'RUSH'), ' pays'), amounts.map((a) => h('td', money(E.rushPays(a))))),
+            h('tr', h('td.l', 'Account after a crash'), amounts.map((a) => h('td', money(E.afterCrash(a))))),
+          ),
+        ),
+        h('p.small', `WITHDRAW always moves ${money(20)} from your account to your pocket (or all that is left).`),
+      ];
+    },
   },
   {
-    kicker: 'Talking and rumors',
-    title: 'Listen carefully. Not everything is true.',
-    body: () => [
-      h('ul.big-list',
-        h('li', h('b', 'Rounds 2 and 5:'), ' a few people get a secret rumor on their screen. It might be true. It might not.'),
-        h('li', h('b', 'Talk time:'), ' some rounds give you 60 or 90 seconds to talk. Say anything, even bluff. Nobody has to keep a promise.'),
-        h('li', h('b', 'Silent rounds:'), ' no talking at all. Decide on your own.'),
-      ),
-    ],
-  },
-  {
-    kicker: 'Rounds 4 and 7',
-    title: 'Some rounds are called out loud.',
+    kicker: 'What you know',
+    title: 'You only see your own passbook.',
     body: () => [
       h('ul.big-list',
-        h('li', 'Names are called in a random order.'),
-        h('li', 'When it’s your turn, say your choice out loud and pick it on your screen. ', h('b', 'Everyone sees it.'), ' Once you lock it in, you can’t change it.'),
-        h('li', 'The line is paid in that same order. No rushing to the front.'),
-      ),
-    ],
-  },
-  {
-    kicker: 'The plan',
-    title: 'The 8 rounds',
-    body: () => [
-      h('table.rounds-table',
-        h('thead', h('tr', h('th', 'Round'), h('th', 'Year'), h('th.l', 'What happens'), h('th.l', 'How you choose'))),
-        h('tbody', E.ROUNDS.map((r) => h('tr', h('td', r.n), h('td', r.year), h('td.l', h('b', r.title), ' · ', r.event), h('td.l', r.how)))),
+        h('li', 'You will ', h('b', 'not'), ' see what anyone else chose.'),
+        h('li', 'You will ', h('b', 'not'), ' see how much was taken out, or how much cash the bank has.'),
+        h('li', h('b', 'No talking'), ' unless the hosts say talking is allowed this round.'),
+        h('li', 'When talking is allowed, say anything, even bluff. Nobody has to keep a promise.'),
       ),
     ],
   },
@@ -132,18 +123,17 @@ export const SLIDES = [
     kicker: 'The big idea',
     title: 'Stay calm and everyone wins. Panic and everyone loses.',
     body: () => [
-      h('p.lead', 'If people stay calm, the bank survives and everyone who stays earns interest.'),
-      h('p.lead', 'If too many people run for their money at once, the bank fails, and ', h('b', 'even the people who stayed lose money'), '.'),
+      h('div.callout.good', h('p.callout-label', 'The class wins'), h('p.callout-big', `If the bank makes it through all ${E.MAX_ROUNDS} rounds without crashing.`)),
+      h('p.lead', 'The game ends when the bank crashes, or after Round 10, whichever comes first.'),
+      h('p.lead', 'Taking cash out may protect you, but if too many people do it, the bank crashes and ', h('b', 'everyone who held loses half'), '.'),
       h('div.callout', h('p.callout-label', 'That’s a bank run'), h('p.callout-big', 'Between 1930 and 1933, about 9,000 American banks failed or shut their doors.')),
-      h('p', 'Ready? Watch the board.'),
     ],
   },
 ];
 
 export const slideCount = SLIDES.length;
 
-// ctx: { crash: [8 numbers] }
-export function slideView(i, ctx, size = '') {
+export function slideView(i, ctx = {}, size = '') {
   const n = Math.max(0, Math.min(SLIDES.length - 1, i | 0));
   const s = SLIDES[n];
   return h('section.slide' + size,
@@ -153,6 +143,3 @@ export function slideView(i, ctx, size = '') {
     h('div.slide-dots', SLIDES.map((_, k) => h('span' + (k === n ? '.on' : '') + (k < n ? '.done' : '')))),
   );
 }
-
-// Crash numbers players will see: the host's edits if any, else the automatic ones.
-export const previewCrash = (game, n) => (game.crashEdit && game.crashEdit.length === 8 ? game.crashEdit : E.crashNumbersFor(n || 13));

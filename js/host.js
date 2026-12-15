@@ -1,13 +1,18 @@
-// Banker's desk: runs the whole game. All money math happens here (engine.js)
-// and is written to the database; players and the projector only display it.
-import { connect } from './backend.js';
-import * as E from './engine.js';
-import { detailRows } from './sheet.js';
-import { slideView, slideCount, previewCrash } from './slides.js';
+// Host desk: runs the whole game. All money math happens here (engine.js).
+//
+// Where things are kept (students must never see the bank's cash or anyone else's choices):
+//   game/            public: names, round, step, timer, pause. At the very end: the outcome and final scores.
+//   hostData/        hosts only: everyone's money, the bank's cash, every round's result.
+//   private/<uid>    one student only: their own passbook and their own history.
+//   choices/rN/<uid> written by each student, read by the hosts only.
+import { connect } from './backend.js?v=20261214220132';
+import * as E from './engine.js?v=20261214220132';
+import { detailRows } from './sheet.js?v=20261214220132';
+import { slideView, slideCount } from './slides.js?v=20261214220132';
 import {
-  $, $$, h, mount, money, rk, roundInfo, clock, timeLeft, toast, newCode, cleanCode, cleanName,
+  $, $$, h, mount, money, rk, clock, timeLeft, toast, newCode, cleanCode, cleanName,
   demoBanner, playersList, connectOrExplain, safeCell,
-} from './common.js';
+} from './common.js?v=20261214220132';
 
 const app = $('#app');
 const be = await connectOrExplain(connect, app);
@@ -25,26 +30,18 @@ let stopPresence = null;
 const loaded = new Set();
 const ready = () => loaded.size >= 6;
 let lastPidNum = 0;
-let lastRoundSeen = 0;
 let busy = false;
-// Runs one button action at a time, so a double-click can't skip a round.
+// Runs one button action at a time, with a short cooldown, so a double-click can't skip a step.
 async function once(fn) {
   if (busy) return;
   busy = true;
   try { await fn(); } catch (err) { console.error(err); toast('That did not go through. Try again.', 'bad'); } finally { setTimeout(() => { busy = false; }, 450); }
 }
 const at = (...steps) => steps.includes(game?.step);
-// Waiting room and the rules slideshow both come before Round 1: players can still join, nothing is dealt yet.
+// Waiting room and the rules slideshow both come before Round 1: players can still join.
 const preGame = () => game?.status === 'lobby' || game?.status === 'rules';
 
-const ui = {
-  tab: 'rumors',
-  rumorRound: null,
-  rumorPick: new Set(),
-  rumorText: {},
-  editing: null,
-  addBots: 12,
-};
+const ui = { tab: 'ledger', editing: null, addBots: 12 };
 const scheduled = new Set();
 
 // ------------------------------------------------------------ login
@@ -59,20 +56,16 @@ function renderLogin(msg = '') {
   mount(app,
     demoBanner(be),
     h('main.login',
-      h('header.masthead.small', h('div.mast-title', 'Bank Run'), h('div.mast-sub', "Banker's Desk · Est. 1929")),
+      h('header.masthead.small', h('div.mast-title', 'Bank Run'), h('div.mast-sub', 'Host desk · Est. 1929')),
       msg && h('p.notice', msg),
       h('section.login-grid',
-        h('form.panel', {
-          onsubmit: (e) => { e.preventDefault(); createGame(newPw.value); },
-        },
+        h('form.panel', { onsubmit: (e) => { e.preventDefault(); createGame(newPw.value); } },
           h('h2', 'Open a new game'),
           h('p.muted', 'Pick a password. Co-hosts type the game code and this password to share the desk.'),
           newPw,
           h('button.btn.primary', { type: 'submit' }, 'Open the bank'),
         ),
-        h('form.panel', {
-          onsubmit: (e) => { e.preventDefault(); resumeGame(cleanCode(code_.value), pw.value); },
-        },
+        h('form.panel', { onsubmit: (e) => { e.preventDefault(); resumeGame(cleanCode(code_.value), pw.value); } },
           h('h2', 'Return to a game'),
           h('p.muted', 'For co-hosts, or if this tab was closed.'),
           code_, pw,
@@ -100,9 +93,7 @@ async function createGame(pw) {
     }
     if (!c) throw new Error('Could not find a free game code.');
     await be.set(`hostClaims/${c}/${be.uid}`, pw);
-    await be.set(`games/${c}/game`, {
-      createdAt: be.now(), status: 'lobby', round: 0, step: 'lobby', driver: be.uid, acceptNew: false,
-    });
+    await be.set(`games/${c}/game`, { createdAt: be.now(), status: 'lobby', round: 0, step: 'lobby', driver: be.uid });
     localStorage.setItem(SAVED, JSON.stringify({ code: c, pw }));
     start(c);
   } catch (err) {
@@ -165,36 +156,57 @@ function start(c) {
 // ------------------------------------------------------------ helpers
 const up = (obj) => be.update(G, obj);
 const isDriver = () => game && game.driver === be.uid;
-const plist = () => playersList(game);
+const round = () => game?.round || 0;
 const pById = (pid) => game?.players?.[pid];
 const nameOf = (pid) => pById(pid)?.name || pid;
-const bills = () => hostData.bills || {};
-const round = () => game?.round || 0;
-const info = () => roundInfo(round());
-const crashNow = () => (game?.crash || [])[round() - 1] || 0;
 const online = (p) => p.bot || !!presence[p.uid];
+const results = () => hostData.results || {};
+const bank = () => hostData.bank || {};
+const moneyOf = (pid) => hostData.money?.[pid] || { account: E.START_ACCOUNT, pocket: 0, out: false };
+// Players in seat order, with their money (which lives in hostData).
+const plist = () => playersList(game).map((p) => ({ ...p, ...moneyOf(p.pid), out: !!moneyOf(p.pid).out }));
+const allPlayers = () => Object.entries(game?.players || {}).map(([pid, p]) => ({ pid, ...p }))
+  .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0) || a.pid.localeCompare(b.pid));
 
 function enginePlayers() {
   const out = {};
-  for (const p of plist()) {
-    out[p.pid] = { account: p.account || 0, pocket: p.pocket || 0, out: !!p.out, bill: bills()[p.pid] || null };
-  }
+  for (const p of plist()) out[p.pid] = { account: p.account || 0, pocket: p.pocket || 0, out: !!p.out };
   return out;
 }
-function rawChoice(p, r = round()) {
-  if (game.calling && game.step !== 'choosing') {
-    const logged = game.calling.log?.[p.pid];
-    if (logged) return logged;
-  }
-  return choices[rk(r)]?.[p.uid] || null;
-}
+const rawChoice = (p, r = round()) => choices[rk(r)]?.[p.uid] || null;
 function newPid() {
   const nums = Object.keys(game?.players || {}).map((k) => parseInt(k.slice(1), 10) || 0);
   const n = Math.max(lastPidNum, nums.length ? Math.max(...nums) : 0) + 1;
   lastPidNum = n;
   return 'p' + String(n).padStart(2, '0');
 }
-const crashesSoFar = () => Object.values(game?.results || {}).filter((r) => r.crashed && r.applied).length;
+// Drops null/undefined so every database write is clean.
+function clean(o) {
+  if (Array.isArray(o)) return o.map(clean);
+  if (o && typeof o === 'object') {
+    const r = {};
+    for (const [k, v] of Object.entries(o)) if (v != null) r[k] = clean(v);
+    return r;
+  }
+  return o;
+}
+
+// One student's private view: their own passbook and their own history. Nothing about anyone else.
+function privFor(pid, moneyMap, resultsMap) {
+  const m = moneyMap?.[pid] || { account: E.START_ACCOUNT, pocket: 0 };
+  const history = {};
+  for (const [key, res] of Object.entries(resultsMap || {})) {
+    const b = res?.byPlayer?.[pid];
+    if (!b) continue;
+    history[key] = clean({ choice: b.choice, paid: b.paid, ask: b.ask || 0, hold: b.hold || 0, account: b.account, pocket: b.pocket, crashed: !!res.crashed });
+  }
+  return { account: m.account || 0, pocket: m.pocket || 0, out: !!m.out, history };
+}
+function privUpdates(moneyMap, resultsMap) {
+  const upd = {};
+  for (const p of playersList(game)) if (!p.bot && p.uid) upd[`private/${p.uid}`] = privFor(p.pid, moneyMap, resultsMap);
+  return upd;
+}
 
 // ------------------------------------------------------------ actions
 async function addBots(n) {
@@ -206,7 +218,7 @@ async function addBots(n) {
     const name = names[i % names.length] + (i >= names.length ? ' ' + (Math.floor(i / names.length) + 1) : '') + ' (test)';
     if (taken.has(name)) continue;
     const pid = newPid();
-    upd[`game/players/${pid}`] = { name, uid: 'bot-' + pid, bot: true, account: 100, pocket: 0, joinedAt: be.now() + made };
+    upd[`game/players/${pid}`] = { name, uid: 'bot-' + pid, bot: true, joinedAt: be.now() + made };
     made++;
   }
   await up(upd);
@@ -214,69 +226,46 @@ async function addBots(n) {
 
 async function startGame() {
   if (!preGame()) return;
-  const ps = plist();
+  const ps = playersList(game);
   if (!ps.length) return toast('Nobody has joined yet.', 'bad');
-  const crash = game.crashEdit && game.crashEdit.length === 8 ? game.crashEdit : E.crashNumbersFor(ps.length);
-  const dealt = E.dealBills(ps.map((p) => p.pid));
-  const upd = {
-    'game/status': 'playing', 'game/round': 1, 'game/step': 'intro', 'game/crash': crash,
-    'game/results': null, 'game/reveal': null, 'game/calling': null, 'game/openKey': null,
+  const cash = E.bankStartFor(ps.length);
+  const moneyMap = Object.fromEntries(ps.map((p) => [p.pid, { account: E.START_ACCOUNT, pocket: 0, out: false }]));
+  await up({
+    'game/status': 'playing', 'game/round': 1, 'game/step': 'intro', 'game/openKey': null, 'game/pausedKey': null,
     'game/timer': null, 'game/paused': null, 'game/startedAt': be.now(), 'game/slide': null, 'game/endedFrom': null,
-    choices: null, 'hostData/bills': dealt, 'hostData/rumors': null, private: null,
-  };
-  for (const p of ps) {
-    upd[`game/players/${p.pid}/account`] = E.START_ACCOUNT;
-    upd[`game/players/${p.pid}/pocket`] = 0;
-    upd[`game/players/${p.pid}/out`] = null;
-  }
-  await up(upd);
-  // private bill cards (separate write: "private" was cleared above)
-  const priv = {};
-  for (const p of ps) priv[`private/${p.uid}/bill`] = dealt[p.pid];
-  await up(priv);
-  toast('Bill cards dealt. Round 1.');
+    'game/talk': null, 'game/crashed': null, 'game/outcome': null,
+    choices: null, private: null,
+    hostData: { money: moneyMap, bank: { start: cash, cash, players: ps.length } },
+  });
+  // Each student's passbook (separate write: "private" was cleared above).
+  await up(privUpdates(moneyMap, {}));
+  toast(`Round 1. The bank's cash is ${money(cash)} (hosts only).`);
 }
 
 // ---------- rules slideshow
 function showRules() {
   if (game.status !== 'lobby') return;
-  if (!plist().length) return toast('Nobody has joined yet.', 'bad');
-  const freeze = game.crashEdit && game.crashEdit.length === 8 ? {} : { 'game/crashEdit': E.crashNumbersFor(plist().length), 'game/crashFrozen': true };
-  return up({ 'game/status': 'rules', 'game/step': 'rules', 'game/slide': 0, ...freeze });
+  if (!playersList(game).length) return toast('Nobody has joined yet.', 'bad');
+  return up({ 'game/status': 'rules', 'game/step': 'rules', 'game/slide': 0 });
 }
 function goSlide(i) {
   if (game.status !== 'rules') return;
   return up({ 'game/slide': Math.max(0, Math.min(slideCount - 1, i)) });
 }
-const backToLobby = () => (game.status === 'rules'
-  ? up({ 'game/status': 'lobby', 'game/step': 'lobby', 'game/slide': null, ...(game.crashFrozen ? { 'game/crashEdit': null, 'game/crashFrozen': null } : {}) })
-  : null);
+const backToLobby = () => (game.status === 'rules' ? up({ 'game/status': 'lobby', 'game/step': 'lobby', 'game/slide': null }) : null);
 
+// ---------- rounds
 function roundReset(n) {
   return {
-    'game/round': n, 'game/step': 'intro', 'game/openKey': null, 'game/calling': null,
-    'game/timer': null, 'game/reveal': null, 'game/paused': null, 'game/pausedKey': null,
+    'game/round': n, 'game/step': 'intro', 'game/openKey': null, 'game/talk': null, 'game/crashed': null,
+    'game/timer': null, 'game/paused': null, 'game/pausedKey': null,
   };
 }
 const goRound = (n) => up({ ...roundReset(n), [`choices/${rk(n)}`]: null });
-function jumpTo(n) {
-  const r = round();
-  const upd = { ...roundReset(n), [`choices/${rk(n)}`]: null };
-  if (n <= r) for (let k = n; k <= 8; k++) { upd[`game/results/${rk(k)}`] = null; upd[`choices/${rk(k)}`] = null; }
-  if (game.status === 'ended') { upd['game/status'] = 'playing'; upd['game/endedFrom'] = null; }
-  return up(upd);
-}
 
-function rumorCheck() {
-  const r = round();
-  if (!info().rumors || Object.keys(hostData.rumors?.[rk(r)] || {}).length) return true;
-  return confirm(`Round ${r} is a rumor round and no slips have been sent yet. Go on without them?`);
-}
-
-function startTalk() {
-  if (!at('intro') || !rumorCheck()) return;
-  const secs = info().talk || 60;
-  return up({ 'game/step': 'talk', 'game/timer': { endsAt: be.now() + secs * 1000, dur: secs, label: 'Talk time' } });
+function startTalk(secs) {
+  if (!at('intro')) return;
+  return up({ 'game/step': 'talk', 'game/talk': true, 'game/timer': { endsAt: be.now() + secs * 1000, dur: secs, label: 'Talk time' } });
 }
 
 // While paused, choices stay shut: the key waits in pausedKey until Resume.
@@ -284,139 +273,106 @@ const openKeyFor = (k) => (game.paused ? { 'game/pausedKey': k, 'game/openKey': 
 
 function openChoices() {
   if (!at('intro', 'talk')) return;
-  if (game.step === 'intro' && !rumorCheck()) return;
-  const r = round();
-  if (info().mode === 'called') {
-    const order = E.shuffle(plist().filter(E.isActive).map((p) => p.pid));
-    if (!order.length) return up({ 'game/step': 'called', 'game/timer': null, 'game/openedAt': be.now() });
-    return up({
-      'game/step': 'calling', ...openKeyFor(rk(r)), 'game/timer': null, 'game/openedAt': be.now(),
-      'game/calling': { order, index: 0, uid: pById(order[0]).uid, log: null },
-      [`choices/${rk(r)}`]: null,
-    });
-  }
-  return up({ 'game/step': 'choosing', ...openKeyFor(rk(r)), 'game/timer': null, 'game/openedAt': be.now() });
+  return up({ 'game/step': 'choosing', ...openKeyFor(rk(round())), 'game/talk': null, 'game/timer': null, 'game/openedAt': be.now() });
 }
 
-async function lockAndReveal() {
-  if (!at('choosing', 'called')) return;
+// Live preview for the hosts: what happens if they lock right now.
+function preview() {
+  const raw = {};
+  for (const p of plist()) { const c = rawChoice(p); if (c) raw[p.pid] = c; }
+  return E.resolveRound({ players: enginePlayers(), round: round(), cash: bank().cash || 0, choices: raw });
+}
+
+async function lockChoices() {
+  if (!at('choosing')) return;
   const r = round();
+  // A student may have tapped a moment ago: read the newest choices from the server first.
+  try { const fresh = await be.get(`${G}/choices/${rk(r)}`); if (fresh) choices[rk(r)] = { ...(choices[rk(r)] || {}), ...fresh }; } catch { /* use what we have */ }
   const players = enginePlayers();
-  let raw = {};
-  let order = null;
-  if (info().mode === 'called' && game.calling) {
-    raw = { ...(game.calling.log || {}) };
-    order = game.calling.order || [];
-  } else {
-    // A student may have tapped a moment ago: read the newest choices from the server first.
-    try { const fresh = await be.get(`${G}/choices/${rk(r)}`); if (fresh) choices[rk(r)] = { ...(choices[rk(r)] || {}), ...fresh }; } catch { /* use what we have */ }
-    for (const p of plist()) {
-      const c = choices[rk(r)]?.[p.uid];
-      if (c) raw[p.pid] = c;
-    }
-  }
-  const res = E.resolveRound({ players, round: r, crash: crashNow(), choices: raw, order });
+  const raw = {};
+  for (const p of plist()) { const c = rawChoice(p, r); if (c) raw[p.pid] = c; }
+  const res = E.resolveRound({ players, round: r, cash: bank().cash || 0, choices: raw });
   const before = {};
-  const after = {};
-  for (const pid of Object.keys(players)) {
-    before[pid] = { account: players[pid].account, pocket: players[pid].pocket, out: players[pid].out };
-    after[pid] = { account: res.after[pid].account || 0, pocket: res.after[pid].pocket || 0, out: !!res.after[pid].out };
-  }
-  await up({
-    [`game/results/${rk(r)}`]: {
-      round: r, crash: res.crash, line: res.line, total: res.total, crashed: res.crashed,
-      crashIndex: res.crashIndex, interest: res.interest, final: res.final, byPlayer: res.byPlayer,
-      before, after, applied: false,
-    },
-    // Bill cards as they stood this round, for the checker. Kept in hostData so students can't read them.
-    [`hostData/billsAt/${rk(r)}`]: Object.keys(bills()).length ? { ...bills() } : null,
-    'game/step': 'paying', 'game/reveal': { shown: 0, auto: false, at: be.now() }, 'game/openKey': null,
-    'game/timer': null, 'game/paused': null, 'game/pausedKey': null,
+  for (const [pid, p] of Object.entries(players)) before[pid] = { account: p.account, pocket: p.pocket, out: p.out };
+  const record = clean({
+    round: r, cash: res.cash, total: res.total, crashed: res.crashed, paidOut: res.paidOut, cashAfter: res.cashAfter,
+    final: res.final, byPlayer: res.byPlayer, before,
   });
-}
-
-function payNext() {
-  if (!at('paying')) return;
-  const res = game.results?.[rk(round())];
-  if (!res) return;
-  const len = (res.line || []).length;
-  const shown = Math.min(len, (game.reveal?.shown || 0) + 1);
-  return up({ 'game/reveal/shown': shown, ...(shown >= len ? { 'game/reveal/auto': false } : {}) });
-}
-const payAll = () => (at('paying') ? up({ 'game/reveal/auto': true }) : null);
-
-async function finishRound() {
-  if (!at('paying')) return;
-  const r = round();
-  const res = game.results?.[rk(r)];
-  if (!res) return;
-  const upd = {
-    [`game/results/${rk(r)}/applied`]: true, 'game/step': 'results',
-    'game/reveal/shown': (res.line || []).length, 'game/reveal/auto': false,
-  };
-  for (const [pid, a] of Object.entries(res.after || {})) {
-    upd[`game/players/${pid}/account`] = a.account;
-    upd[`game/players/${pid}/pocket`] = a.pocket;
-    upd[`game/players/${pid}/out`] = a.out || null;
-  }
-  await up(upd);
+  const moneyMap = { ...(hostData.money || {}) };
+  for (const [pid, a] of Object.entries(res.after)) moneyMap[pid] = { account: a.account, pocket: a.pocket, out: !!a.out };
+  const resultsMap = { ...results(), [rk(r)]: record };
+  await up({
+    [`hostData/results/${rk(r)}`]: record,
+    'hostData/money': moneyMap,
+    'hostData/bank/cash': res.cashAfter,
+    'game/step': 'results', 'game/crashed': res.crashed || null,
+    'game/openKey': null, 'game/timer': null, 'game/paused': null, 'game/pausedKey': null, 'game/talk': null,
+    ...privUpdates(moneyMap, resultsMap),
+  });
   if (localStorage.getItem('bankrun.autocsv') !== 'off') setTimeout(() => downloadCSV(`after-round-${r}`), 400);
 }
 
 function nextRound() {
   if (!at('results')) return;
-  if (round() >= 8) return endGame();
+  if (E.gameOverAfter(results()[rk(round())])) return endGame();
   return goRound(round() + 1);
 }
+
+// The outcome and final scores go public only when the game is over.
+function outcomeNow() {
+  const done = Object.values(results());
+  const crash = done.find((x) => x.crashed);
+  const scores = {};
+  for (const p of plist()) scores[p.pid] = { name: p.name, score: E.scoreOf(p) };
+  return { crashed: !!crash, crashRound: crash ? crash.round : null, rounds: done.length, scores };
+}
 // endedFrom remembers where the game was, so a mis-click on "End game" can be taken back.
-const endGame = () => up({ 'game/endedFrom': { step: game.step, calling: game.calling || null }, 'game/status': 'ended', 'game/step': 'ended', 'game/openKey': null, 'game/timer': null, 'game/calling': null, 'game/paused': null, 'game/pausedKey': null, 'game/timerHeld': null });
+const endGame = () => up({
+  'game/endedFrom': { step: game.step }, 'game/status': 'ended', 'game/step': 'ended', 'game/outcome': clean(outcomeNow()),
+  'game/openKey': null, 'game/timer': null, 'game/paused': null, 'game/pausedKey': null, 'game/timerHeld': null, 'game/talk': null,
+});
 
 function backToGame() {
   const f = game.endedFrom || { step: 'results' };
   return up({
-    'game/status': 'playing', 'game/step': f.step, 'game/calling': f.calling || null, 'game/endedFrom': null,
-    'game/openKey': ['choosing', 'calling'].includes(f.step) ? rk(round()) : null,
+    'game/status': 'playing', 'game/step': f.step, 'game/endedFrom': null, 'game/outcome': null,
+    'game/openKey': f.step === 'choosing' ? rk(round()) : null,
   });
 }
 
 function undoTarget() {
   const r = round();
-  if (game.results?.[rk(r)]) return r;
-  if (r > 1 && game.results?.[rk(r - 1)]) return r - 1;
-  return r;
+  if (results()[rk(r)]) return r;
+  if (r > 1 && results()[rk(r - 1)]) return r - 1;
+  return null;
 }
 async function undoRound() {
   const r = undoTarget();
-  const res = game.results?.[rk(r)];
-  const upd = { ...roundReset(r), [`game/results/${rk(r)}`]: null, [`choices/${rk(r)}`]: null };
+  if (!r) return;
+  const res = results()[rk(r)];
+  const moneyMap = { ...(hostData.money || {}) };
+  for (const [pid, b] of Object.entries(res.before || {})) moneyMap[pid] = { account: b.account, pocket: b.pocket, out: !!b.out };
+  const resultsMap = { ...results() };
+  delete resultsMap[rk(r)];
+  const upd = {
+    ...roundReset(r), [`hostData/results/${rk(r)}`]: null, 'hostData/money': moneyMap, 'hostData/bank/cash': res.cash,
+    [`choices/${rk(r)}`]: null, 'game/outcome': null, 'game/endedFrom': null,
+    ...privUpdates(moneyMap, resultsMap),
+  };
   if (r < round()) upd[`choices/${rk(round())}`] = null;
-  if (res?.before) {
-    for (const [pid, b] of Object.entries(res.before)) {
-      upd[`game/players/${pid}/account`] = b.account;
-      upd[`game/players/${pid}/pocket`] = b.pocket;
-      upd[`game/players/${pid}/out`] = b.out || null;
-    }
-  }
-  if (game.status === 'ended') { upd['game/status'] = 'playing'; upd['game/endedFrom'] = null; }
+  if (game.status === 'ended') upd['game/status'] = 'playing';
   await up(upd);
-  toast(`Round ${r} undone. Balances are back to how they were before it.`);
+  toast(`Round ${r} undone. Money and the bank's cash are back to how they were before it.`);
 }
 
 async function restartGame() {
-  const upd = {
-    'game/status': 'lobby', 'game/round': 0, 'game/step': 'lobby', 'game/results': null, 'game/reveal': null,
-    'game/calling': null, 'game/openKey': null, 'game/timer': null, 'game/paused': null, 'game/crash': null,
-    'game/pausedKey': null, 'game/timerHeld': null, 'game/slide': null, 'game/endedFrom': null,
-    ...(game.crashFrozen ? { 'game/crashEdit': null, 'game/crashFrozen': null } : {}),
+  await up({
+    'game/status': 'lobby', 'game/round': 0, 'game/step': 'lobby', 'game/openKey': null, 'game/timer': null,
+    'game/paused': null, 'game/pausedKey': null, 'game/timerHeld': null, 'game/slide': null, 'game/endedFrom': null,
+    'game/talk': null, 'game/crashed': null, 'game/outcome': null,
     choices: null, hostData: null, private: null,
-  };
-  for (const p of plist()) {
-    upd[`game/players/${p.pid}/account`] = E.START_ACCOUNT;
-    upd[`game/players/${p.pid}/pocket`] = 0;
-    upd[`game/players/${p.pid}/out`] = null;
-  }
-  await up(upd);
-  toast('Back to the lobby. Same players, fresh $100 each.');
+  });
+  toast('Back to the waiting room. Same players, fresh $100 each.');
 }
 
 async function deleteGame() {
@@ -427,7 +383,7 @@ async function deleteGame() {
 function togglePause() {
   const t = game.timer;
   if (game.paused) {
-    const upd = { 'game/paused': null, 'game/resumedAt': be.now(), 'game/openKey': at('choosing', 'calling') ? rk(round()) : null, 'game/pausedKey': null, 'game/timerHeld': null };
+    const upd = { 'game/paused': null, 'game/resumedAt': be.now(), 'game/openKey': at('choosing') ? rk(round()) : null, 'game/pausedKey': null, 'game/timerHeld': null };
     if (game.timerHeld && t && t.pausedLeft != null) upd['game/timer'] = { ...t, endsAt: be.now() + t.pausedLeft, pausedLeft: null };
     return up(upd);
   }
@@ -450,83 +406,18 @@ function timerAdd(s) {
 }
 
 function setChoiceFor(p, c) {
-  const r = round();
-  if (game.step === 'calling') {
-    if (game.calling?.order?.[game.calling.index] !== p.pid) return toast(`It is not ${p.name}'s turn.`, 'bad');
-  } else if (game.step !== 'choosing' && game.step !== 'talk' && game.step !== 'intro') {
-    return toast('Choices are locked for this round.', 'bad');
-  }
-  return be.set(`${G}/choices/${rk(r)}/${p.uid}`, c);
-}
-
-// Correct a choice already called out in Round 4 or 7 (before the line is paid).
-function fixCalled(p, c) {
-  if (!at('calling', 'called') || !game.calling?.order?.includes(p.pid)) return;
-  if (c === 'STAY' && bills()[p.pid] === round()) return toast(`${p.name}'s bill is due, so they cannot STAY.`, 'bad');
-  toast(`${p.name} changed to ${c}.`);
-  return up({ [`game/calling/log/${p.pid}`]: c });
-}
-
-function useDefaultForCaller(forPid) {
-  const c = game.calling;
-  const pid = c?.order?.[c.index];
-  if (!pid || (forPid && forPid !== pid)) return;
-  const p = enginePlayers()[pid];
-  return advanceCalling(pid, p ? E.defaultChoice(p, round()) : null);
-}
-
-let lastAdvance = '';
-function advanceCalling(pid, choice) {
-  const c = game.calling;
-  const key = `${game.openedAt}:${c.index}`;
-  if (lastAdvance === key) return;
-  lastAdvance = key;
-  const p = enginePlayers()[pid];
-  const eff = p ? E.effectiveChoice(p, round(), choice) : null;
-  const upd = {};
-  if (eff) upd[`game/calling/log/${pid}`] = eff;
-  let i = c.index + 1;
-  while (i < c.order.length && !E.isActive(enginePlayers()[c.order[i]])) i++;
-  upd['game/calling/index'] = i;
-  if (i >= c.order.length) {
-    upd['game/calling/uid'] = null;
-    upd['game/step'] = 'called';
-    upd['game/openKey'] = null;
-  } else {
-    upd['game/calling/uid'] = pById(c.order[i]).uid;
-  }
-  return up(upd).catch((err) => { lastAdvance = ''; console.error(err); });
-}
-
-async function sendRumors(r, pids, text) {
-  if (!pids.length) return toast('Tick at least one player.', 'bad');
-  if (!text.trim()) return toast('The slip is empty.', 'bad');
-  const upd = {};
-  for (const pid of pids) {
-    upd[`hostData/rumors/${rk(r)}/${pid}`] = text.trim();
-    upd[`private/${pById(pid).uid}/rumors/${rk(r)}`] = text.trim();
-  }
-  await up(upd);
-  ui.rumorPick.clear();
-  toast(`Slip sent to ${pids.length} player${pids.length > 1 ? 's' : ''}.`);
-}
-function takeBackRumor(r, pid) {
-  return up({ [`hostData/rumors/${rk(r)}/${pid}`]: null, [`private/${pById(pid).uid}/rumors/${rk(r)}`]: null });
+  if (!at('intro', 'talk', 'choosing')) return toast('Choices are locked for this round.', 'bad');
+  return be.set(`${G}/choices/${rk(round())}/${p.uid}`, c);
 }
 
 async function savePlayer(pid, f) {
-  if (game.step === 'paying') { toast('Finish paying the line first, then edit. Edits now would be overwritten.', 'bad'); return; }
   const p = pById(pid);
-  const upd = {
-    [`game/players/${pid}/name`]: cleanName(f.name) || p.name,
-    [`game/players/${pid}/account`]: Math.max(0, Math.round(+f.account || 0)),
-    [`game/players/${pid}/pocket`]: Math.max(0, Math.round(+f.pocket || 0)),
-    [`game/players/${pid}/out`]: f.out || null,
-  };
+  const m = { account: Math.max(0, Math.round(+f.account || 0)), pocket: Math.max(0, Math.round(+f.pocket || 0)), out: !!f.out };
+  const upd = { [`game/players/${pid}/name`]: cleanName(f.name) || p.name };
   if (!preGame()) {
-    const b = f.bill ? +f.bill : null;
-    upd[`hostData/bills/${pid}`] = b;
-    upd[`private/${p.uid}/bill`] = b;
+    const moneyMap = { ...(hostData.money || {}), [pid]: m };
+    upd[`hostData/money/${pid}`] = m;
+    if (!p.bot && p.uid) upd[`private/${p.uid}`] = privFor(pid, moneyMap, results());
   }
   await up(upd);
   toast(`${p.name} updated.`);
@@ -539,92 +430,36 @@ function removePlayer(pid) {
 }
 
 async function admit(uid, name) {
+  if (!preGame()) return;
   const pid = newPid();
-  await up({
-    [`game/players/${pid}`]: { name, uid, account: E.START_ACCOUNT, pocket: 0, joinedAt: be.now() },
-    [`joins/${uid}/status`]: 'ok',
-  });
+  await up({ [`game/players/${pid}`]: { name, uid, joinedAt: be.now() }, [`joins/${uid}/status`]: 'ok' });
 }
 
 // ------------------------------------------------------------ automation (one host screen "drives")
 function runDriver() {
   if (!isDriver()) return;
   processJoins();
-
   const r = round();
-  if (game.paused) return;
-
-  if (game.step === 'choosing') {
-    for (const p of plist()) {
-      if (!p.bot || !E.isActive(p) || choices[rk(r)]?.[p.uid]) continue;
-      const key = `bot:${game.openedAt}:${p.pid}`;
-      if (scheduled.has(key)) continue;
-      scheduled.add(key);
-      const pl = enginePlayers()[p.pid];
-      setTimeout(() => {
-        if (game?.step === 'choosing' && !game.paused && game.round === r && !choices[rk(r)]?.[p.uid]) be.set(`${G}/choices/${rk(r)}/${p.uid}`, E.botChoice(pl, r, crashesSoFar()));
-      }, 700 + Math.random() * 3500);
-    }
-  }
-
-  if (game.step === 'calling' && game.calling) {
-    const c = game.calling;
-    const pid = c.order?.[c.index];
-    const p = pid && pById(pid);
-    if (!p || !E.isActive(enginePlayers()[pid])) {
-      advanceCalling(pid, null);
-    } else {
-      const ch = choices[rk(r)]?.[p.uid];
-      if (ch) advanceCalling(pid, ch);
-      else if (!p.bot && !presence[p.uid]) {
-        // Away players count as STAY (or WITHDRAW with a bill due). Give them a few seconds to reconnect.
-        const key = `away:${game.openedAt}:${c.index}:${game.paused ? 'p' : ''}${game.resumedAt || ''}`;
-        if (!scheduled.has(key)) {
-          scheduled.add(key);
-          setTimeout(() => {
-            const cur = game?.calling;
-            if (game?.step === 'calling' && !game.paused && cur?.index === c.index && !presence[pById(pid)?.uid] && !choices[rk(r)]?.[pById(pid)?.uid]) {
-              toast(`${p.name} is offline, so they count as ${E.defaultChoice(enginePlayers()[pid], r)}.`);
-              useDefaultForCaller();
-            }
-          }, 20000);
-        }
-      } else if (p.bot) {
-        const key = `call:${game.openedAt}:${c.index}`;
-        if (!scheduled.has(key)) {
-          scheduled.add(key);
-          const pl = enginePlayers()[pid];
-          setTimeout(() => {
-            if (game?.step === 'calling' && !game.paused && game.calling?.index === c.index && !choices[rk(r)]?.[p.uid]) be.set(`${G}/choices/${rk(r)}/${p.uid}`, E.botChoice(pl, r, crashesSoFar()));
-          }, 1400 + Math.random() * 1200);
-        }
-      }
-    }
-  }
-
-  if (game.step === 'paying' && game.reveal?.auto) {
-    const res = game.results?.[rk(r)];
-    const shown = game.reveal.shown || 0;
-    if (res && shown < (res.line || []).length) {
-      const key = `pay:${game.reveal.at}:${shown}:${game.paused ? 'p' : ''}${game.resumedAt || ''}`;
-      if (!scheduled.has(key)) {
-        scheduled.add(key);
-        setTimeout(() => { if (game?.step === 'paying' && !game.paused && (game.reveal?.shown || 0) === shown) payNext(); }, 1500);
-      }
-    }
+  if (game.paused || game.step !== 'choosing') return;
+  for (const p of plist()) {
+    if (!p.bot || !E.isActive(p) || choices[rk(r)]?.[p.uid]) continue;
+    const key = `bot:${game.openedAt}:${p.pid}`;
+    if (scheduled.has(key)) continue;
+    scheduled.add(key);
+    const pl = enginePlayers()[p.pid];
+    setTimeout(() => {
+      if (game?.step === 'choosing' && !game.paused && game.round === r && !choices[rk(r)]?.[p.uid]) be.set(`${G}/choices/${rk(r)}/${p.uid}`, E.botChoice(pl, r));
+    }, 700 + Math.random() * 3500);
   }
 }
 
 const handledJoins = new Set();
-// Moves a seat (money, bill card, rumor slips, current choice) to a new login.
+// Moves a seat (passbook, current choice) to a new login, e.g. after a Chromebook dies.
 function rebind(uid, seat) {
   const upd = { [`game/players/${seat.pid}/uid`]: uid, [`joins/${uid}/status`]: 'ok', [`joins/${uid}/claim`]: null };
-  const b = bills()[seat.pid];
-  if (b) upd[`private/${uid}/bill`] = b;
-  for (const [rkey, m] of Object.entries(hostData.rumors || {})) if (m[seat.pid]) upd[`private/${uid}/rumors/${rkey}`] = m[seat.pid];
+  if (!preGame()) upd[`private/${uid}`] = privFor(seat.pid, hostData.money, results());
   const oldChoice = choices[rk(round())]?.[seat.uid];
   if (oldChoice) upd[`choices/${rk(round())}/${uid}`] = oldChoice;
-  if (game.calling?.uid === seat.uid) upd['game/calling/uid'] = uid;
   if (seat.uid && seat.uid !== uid && !seat.bot) upd[`joins/${seat.uid}/status`] = 'moved';
   toast(`${seat.name} is now on a new device.`);
   return up(upd);
@@ -632,7 +467,7 @@ function rebind(uid, seat) {
 
 function processJoins() {
   if (!ready()) return;
-  const ps = plist();
+  const ps = playersList(game);
   for (const [uid, j] of Object.entries(joins)) {
     if (!j?.name || j.status) continue;
     const sig = uid + ':' + j.at;
@@ -642,60 +477,57 @@ function processJoins() {
     const name = cleanName(j.name);
     const same = ps.find((p) => !p.bot && p.name.toLowerCase() === name.toLowerCase());
     if (same) {
-      // Seat holder still online: could be a different kid with the same name. Let the host decide.
+      // Seat holder still online: could be a different kid with the same name. Let the hosts decide.
       if (presence[same.uid]) up({ [`joins/${uid}/status`]: 'claim', [`joins/${uid}/claim`]: same.pid });
       else rebind(uid, same);
       continue;
     }
-    if (preGame() || (game.acceptNew === true && game.status !== 'ended')) admit(uid, name);
-    else up({ [`joins/${uid}/status`]: 'waiting' });
+    // Nobody new can join once Round 1 has started.
+    if (preGame()) admit(uid, name);
+    else up({ [`joins/${uid}/status`]: 'closed' });
   }
 }
 
 // If the screen in control closed, the first host screen still open takes over.
 function maybeTakeOver() {
   if (!ready() || hostsOnline[game.driver]) return;
-  const online = Object.keys(hostsOnline).sort();
-  if (online[0] === be.uid && game.driver !== be.uid) up({ 'game/driver': be.uid });
+  const online_ = Object.keys(hostsOnline).sort();
+  if (online_[0] === be.uid && game.driver !== be.uid) up({ 'game/driver': be.uid });
 }
 
 // ------------------------------------------------------------ spreadsheet
+const ROUND_NUMS = Array.from({ length: E.MAX_ROUNDS }, (_, i) => i + 1);
 function sheetRows() {
   const rows = [];
-  const head = ['Player', 'Name', 'Bill round', 'Start account'];
-  for (let r = 1; r <= 8; r++) head.push(`R${r} choice`, `R${r} account`, `R${r} pocket`);
+  const head = ['Player', 'Name', 'Start account'];
+  for (const r of ROUND_NUMS) head.push(`R${r} choice`, `R${r} account`, `R${r} pocket`);
   head.push('Account now', 'Pocket now', 'Score');
   rows.push([`Bank Run 1929 · game ${code} · ${new Date().toLocaleString()}`]);
   rows.push([]);
-  rows.push(["BANKER'S LEDGER"]);
+  rows.push(["HOSTS' LEDGER"]);
   rows.push(head);
   plist().forEach((p, i) => {
-    const row = [i + 1, p.name, bills()[p.pid] || '', E.START_ACCOUNT];
-    for (let r = 1; r <= 8; r++) {
-      const res = game.results?.[rk(r)];
-      const b = res?.applied ? res.byPlayer?.[p.pid] : null;
-      row.push(b ? b.choice || '—' : '', b ? b.account : '', b ? b.pocket : '');
+    const row = [i + 1, p.name, E.START_ACCOUNT];
+    for (const r of ROUND_NUMS) {
+      const b = results()[rk(r)]?.byPlayer?.[p.pid];
+      row.push(b ? (b.choice || 'done') + (b.paid === false ? ' (not paid)' : '') : '', b ? b.account : '', b ? b.pocket : '');
     }
     row.push(p.account || 0, p.pocket || 0, E.scoreOf(p));
     rows.push(row);
   });
   rows.push([]);
   rows.push(['ROUNDS']);
-  rows.push(['Round', 'Year', 'Event', 'Crash number', 'Paid out', 'Crashed?', 'Line (in order)']);
-  for (let r = 1; r <= 8; r++) {
-    const res = game.results?.[rk(r)];
-    if (!res?.applied) continue;
-    const line = (res.line || []).map((l) => `${nameOf(l.pid)} ${l.choice} $${l.amount}${l.paid ? '' : ' (unpaid)'}`).join('; ');
-    rows.push([r, roundInfo(r).year, roundInfo(r).title, res.crash, res.total, res.crashed ? 'YES' : 'no', line || 'nobody']);
+  rows.push(['Round', 'Bank cash at start', 'Total asked', 'Crashed?', 'Paid out', 'Cash left after']);
+  for (const r of ROUND_NUMS) {
+    const res = results()[rk(r)];
+    if (res) rows.push([r, res.cash, res.total, res.crashed ? 'YES' : 'no', res.paidOut, res.cashAfter]);
   }
   rows.push([]);
   rows.push(['ROUND DETAIL']);
   rows.push(...gameDetail());
   return rows;
 }
-const allPlayers = () => Object.entries(game?.players || {}).map(([pid, p]) => ({ pid, ...p }))
-  .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0) || a.pid.localeCompare(b.pid));
-const gameDetail = () => detailRows(allPlayers(), bills(), game.results, hostData.billsAt);
+const gameDetail = () => detailRows(allPlayers(), results());
 function toCSV(rows) {
   return rows.map((r) => r.map((v) => {
     const s = safeCell(v);
@@ -709,24 +541,17 @@ function downloadCSV(tag = 'ledger') {
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
-async function copyForChecker() {
-  const tsv = gameDetail().map((r) => r.map((v) => safeCell(v).replace(/[\t\n]/g, ' ')).join('\t')).join('\n');
+async function copyTSV(rows, okMsg) {
+  const tsv = rows.map((r) => r.map((v) => safeCell(v).replace(/[\t\n]/g, ' ')).join('\t')).join('\n');
   try {
     await navigator.clipboard.writeText(tsv);
-    toast('Copied. In the checker spreadsheet, click cell A1 on the "Paste game here" tab and paste.');
+    toast(okMsg);
   } catch {
     toast('Copy was blocked by the browser. Use Download instead.', 'bad');
   }
 }
-async function copyForSheets() {
-  const tsv = sheetRows().map((r) => r.map((v) => safeCell(v).replace(/[\t\n]/g, ' ')).join('\t')).join('\n');
-  try {
-    await navigator.clipboard.writeText(tsv);
-    toast('Copied. Click cell A1 in a Google Sheet and paste.');
-  } catch {
-    toast('Copy was blocked by the browser. Use Download instead.', 'bad');
-  }
-}
+const copyForChecker = () => copyTSV(gameDetail(), 'Copied. In the checker spreadsheet, click cell A1 on the "Paste game here" tab and paste.');
+const copyForSheets = () => copyTSV(sheetRows(), 'Copied. Click cell A1 in a Google Sheet and paste.');
 
 // ------------------------------------------------------------ render
 function changed() {
@@ -762,7 +587,6 @@ setInterval(() => { const t = $('#host-timer'); if (t && game?.timer) t.textCont
 
 function render() {
   if (!game) return;
-  if (round() !== lastRoundSeen) { lastRoundSeen = round(); ui.rumorRound = null; ui.rumorPick.clear(); }
   const scroll = { x: window.scrollX, y: window.scrollY, side: $('.side-body')?.scrollTop };
   const snap = snapshotInputs();
   mount(app,
@@ -785,14 +609,14 @@ function render() {
 function topBar() {
   const screenUrl = `./screen.html?code=${code}${be.mode === 'local' ? '&demo=1' : ''}`;
   return h('header.topbar',
-    h('div.brand', h('span.brand-name', 'Bank Run'), h('span.brand-sub', "Banker's desk")),
+    h('div.brand', h('span.brand-name', 'Bank Run'), h('span.brand-sub', 'Host desk')),
     h('div.top-code', h('span.label', 'Game code'), h('span.code', code)),
     h('div.top-actions',
       h('a.btn.small', { href: screenUrl, target: '_blank' }, 'Open projector screen'),
-      !preGame() && h('button.btn.small', { onclick: togglePause }, game.paused ? 'Resume game' : 'Pause game'),
+      !preGame() && game.status !== 'ended' && h('button.btn.small', { onclick: togglePause }, game.paused ? 'Resume game' : 'Pause game'),
       !isDriver() && h('button.btn.small.warn', {
         onclick: () => up({ 'game/driver': be.uid }),
-        title: 'Joins, test players and auto-pay run on one host screen at a time.',
+        title: 'Joins and test players run on one host screen at a time.',
       }, 'Take control here'),
       h('button.btn.small.ghost', { onclick: signOut }, 'Leave desk'),
     ),
@@ -801,32 +625,26 @@ function topBar() {
 
 // ---------- lobby
 function lobbyPanel() {
-  const ps = plist();
-  const n = ps.length;
-  const crash = game.crashEdit && game.crashEdit.length === 8 ? game.crashEdit : E.crashNumbersFor(n || 13);
+  const n = playersList(game).length;
   const botsInput = h('input.num', { 'data-k': 'bots', type: 'number', min: 1, max: 30, value: ui.addBots, oninput: (e) => (ui.addBots = +e.target.value) });
   return h('div.panel.lobby',
     h('p.kicker', 'Before the bell'),
     h('h2', 'Waiting for depositors'),
     h('p', 'Students go to this site, type ', h('b', code), ' and their name.'),
     h('div.big-count', h('span.n', n), h('span', n === 1 ? ' depositor at the bank' : ' depositors at the bank')),
-    h('h3', `Crash numbers for ${n || 13} players`),
-    h('div.crash-edit', crash.map((c, i) => h('label', h('span', 'R' + (i + 1)),
-      h('input.num', {
-        'data-k': 'crash' + i, type: 'number', step: 10, min: 0, value: c,
-        onchange: (e) => { const next = crash.slice(); next[i] = Math.max(0, Math.round(+e.target.value / 10) * 10); up({ 'game/crashEdit': next }); },
-      })))),
-    game.crashEdit
-      ? h('button.link', { onclick: () => up({ 'game/crashEdit': null }) }, 'Use the automatic numbers again')
-      : h('p.muted.small', 'These follow the rulebook for 13 players and scale for other class sizes. Edit any of them if you like.'),
+    h('div.callout.host-only',
+      h('p.callout-label', 'Bank’s cash (hosts only)'),
+      h('p', `${n} players × $100 × 75% = `, h('b', money(E.bankStartFor(n)))),
+      h('p.muted.small', 'Set when Round 1 starts and never changed after that. Nobody can join once Round 1 starts.'),
+    ),
     h('div.row', h('button.btn.primary.big', { onclick: () => once(showRules), disabled: !n }, 'Start the game: show the rules')),
-    h('p.muted.small', 'Everyone\u2019s screen and the projector switch to the rules slides. You flip through them and talk the class through it. Round 1 starts from the last slide.'),
+    h('p.muted.small', 'Everyone’s screen and the projector switch to the rules slides. You flip through them and talk the class through it. Round 1 starts from the last slide.'),
     h('button.link', { onclick: () => { if (confirm('Skip the rules and start Round 1 now?')) once(startGame); }, disabled: !n }, 'Skip the rules and start Round 1'),
     h('details.test-tools',
       h('summary', 'Test players'),
-      h('p.muted.small', 'Fake depositors that pick on their own. Good for a practice run. They are marked "(test)".'),
+      h('p.muted.small', 'Fake depositors that pick on their own. Good for a practice run. They are marked "(test)" and count toward the bank’s cash.'),
       h('div.row', botsInput, h('button.btn.small', { onclick: () => addBots(Math.max(1, Math.min(30, ui.addBots || 1))) }, 'Add test players')),
-      ps.some((p) => p.bot) && h('button.link', { onclick: () => up(Object.fromEntries(ps.filter((p) => p.bot).map((p) => [`game/players/${p.pid}`, null]))) }, 'Remove all test players'),
+      playersList(game).some((p) => p.bot) && h('button.link', { onclick: () => up(Object.fromEntries(playersList(game).filter((p) => p.bot).map((p) => [`game/players/${p.pid}`, null]))) }, 'Remove all test players'),
     ),
   );
 }
@@ -837,15 +655,15 @@ function rulesPanel() {
   const last = i >= slideCount - 1;
   return h('div.panel.rules-desk',
     h('p.kicker', 'Rules slideshow · everyone sees this slide'),
-    h('div.slide-frame', slideView(i, { crash: previewCrash(game, plist().length) }, '.slide-sm')),
+    h('div.slide-frame', slideView(i, {}, '.slide-sm')),
     h('div.row.slide-nav',
-      h('button.btn', { onclick: () => goSlide(i - 1), disabled: i <= 0 }, '\u2190 Back'),
+      h('button.btn', { onclick: () => goSlide(i - 1), disabled: i <= 0 }, '← Back'),
       h('span.muted', `Slide ${i + 1} of ${slideCount}`),
       last
-        ? h('button.btn.primary.big', { onclick: () => once(startGame) }, 'Deal bill cards and start Round 1')
-        : h('button.btn.primary', { onclick: () => goSlide(i + 1) }, 'Next \u2192'),
+        ? h('button.btn.primary.big', { onclick: () => once(startGame) }, 'Start Round 1')
+        : h('button.btn.primary', { onclick: () => goSlide(i + 1) }, 'Next →'),
     ),
-    h('p.muted.small', 'Tip: the \u2190 and \u2192 keys flip slides too.'),
+    h('p.muted.small', 'Tip: the ← and → keys flip slides too.'),
     h('div.row',
       h('button.link', { onclick: backToLobby }, 'Back to the waiting room'),
       !last && h('button.link', { onclick: () => { if (confirm('Skip the rest of the rules and start Round 1 now?')) once(startGame); } }, 'Skip to Round 1'),
@@ -859,40 +677,24 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ---------- round control
-const STEPS_SECRET = [['intro', 'Read'], ['talk', 'Talk'], ['choosing', 'Choose'], ['paying', 'Pay line'], ['results', 'Results']];
-const STEPS_CALLED = [['intro', 'Read'], ['talk', 'Talk'], ['calling', 'Call names'], ['paying', 'Pay line'], ['results', 'Results']];
+const STEPS = [['intro', 'Start'], ['talk', 'Talk'], ['choosing', 'Choose'], ['results', 'Result']];
 
 function roundPanel() {
   if (game.status === 'ended') return endedPanel();
   const r = round();
-  const i = info();
-  const steps = (i.mode === 'called' ? STEPS_CALLED : STEPS_SECRET).filter(([k]) => k !== 'talk' || i.talk);
-  const stepKey = game.step === 'called' ? 'calling' : game.step;
-  const at = steps.findIndex(([k]) => k === stepKey);
-  const res = game.results?.[rk(r)];
-
+  const stepIdx = STEPS.findIndex(([k]) => k === game.step);
+  const res = results()[rk(r)];
+  const u = undoTarget();
   return h('div.panel.round',
     h('div.round-head',
-      h('div', h('p.kicker', `Round ${r} of 8 · ${i.year}`), h('h2', i.title)),
-      h('div.crash-box', h('span.label', 'Crash number'), h('span.figure', money(crashNow()))),
+      h('div', h('p.kicker', `Round ${r} of ${E.MAX_ROUNDS}`), h('h2', `Round ${r}`)),
+      h('div.crash-box', h('span.label', 'Bank’s cash · hosts only'), h('span.figure', money(res ? res.cash : bank().cash))),
     ),
-    h('blockquote.event', i.event),
-    h('p.how', i.how),
-    i.rumors > 0 && h('p.rumor-hint', `Rumor round: the rulebook sends ${E.rumorCountFor(r, plist().length)} slips. `,
-      h('button.link', { onclick: () => { ui.tab = 'rumors'; ui.rumorRound = r; render(); } }, 'Open the rumor slips')),
-    h('ol.steps', steps.map(([k, label], idx) => h('li' + (idx < at ? '.done' : idx === at ? '.now' : ''), label))),
-    stepBody(r, i, res),
-    h('div.jump',
-      h('label', 'Jump to round ',
-        h('select', { onchange: (e) => {
-          const n = +e.target.value;
-          const msg = n <= r
-            ? `Go back to Round ${n}? Money stays as it is now, but the record of Rounds ${n}\u2013${r} is erased so they can be replayed. To give money back instead, use Undo.`
-            : `Skip ahead to Round ${n}? Money stays as it is now.`;
-          if (confirm(msg)) jumpTo(n); else render();
-        } },
-          [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('option', { value: n, selected: n === r }, 'Round ' + n)))),
-      h('button.link.danger', { onclick: () => { const u = undoTarget(); if (confirm(`Undo Round ${u}? Everyone's money goes back to how it was at the start of Round ${u}, and its choices are cleared.`)) once(undoRound); } }, `Undo Round ${undoTarget()}`),
+    h('p.how.muted.small', `The bank started with ${money(bank().start)}. ${res ? 'Cash at the start of this round shown above.' : 'Students never see this number.'}`),
+    h('ol.steps', STEPS.map(([k, label], idx) => h('li' + (idx < stepIdx ? '.done' : idx === stepIdx ? '.now' : ''), label))),
+    stepBody(r, res),
+    u && h('div.jump',
+      h('button.link.danger', { onclick: () => { if (confirm(`Undo Round ${u}? Everyone's money and the bank's cash go back to how they were at the start of Round ${u}, and its choices are cleared.`)) once(undoRound); } }, `Undo Round ${u}`),
     ),
   );
 }
@@ -908,97 +710,66 @@ function timerBlock() {
   );
 }
 
-function stepBody(r, i, res) {
-  const ps = plist();
-  const active = ps.filter(E.isActive);
+function stepBody(r, res) {
+  const active = plist().filter(E.isActive);
   switch (game.step) {
     case 'intro':
       return h('div.step-body',
-        h('p', 'Read the event out loud.'),
-        i.talk
-          ? h('button.btn.primary.big', { onclick: () => once(startTalk) }, `Start ${i.talk} seconds of talk`)
-          : h('button.btn.primary.big', { onclick: () => once(openChoices) }, i.mode === 'called' ? 'Start calling names' : 'Open choices'),
-        i.talk ? h('button.link', { onclick: () => once(openChoices) }, 'Skip talk') : null,
+        h('p', 'Is talking allowed this round?'),
+        h('div.row',
+          h('button.btn', { onclick: () => once(() => startTalk(60)) }, 'Allow talking: 60 s'),
+          h('button.btn', { onclick: () => once(() => startTalk(90)) }, 'Allow talking: 90 s'),
+        ),
+        h('button.btn.primary.big', { onclick: () => once(openChoices) }, 'No talking: open choices'),
       );
     case 'talk':
       return h('div.step-body',
         timerBlock() || h('p', 'Talk time.'),
-        h('button.btn.primary.big', { onclick: () => once(openChoices) }, i.mode === 'called' ? 'Start calling names' : 'End talk, open choices'),
+        h('button.btn.primary.big', { onclick: () => once(openChoices) }, 'End talk, open choices'),
       );
     case 'choosing': {
-      const done = active.filter((p) => choices[rk(r)]?.[p.uid]).length;
+      const done = active.filter((p) => rawChoice(p)).length;
+      const pv = preview();
       return h('div.step-body',
-        h('div.big-count', h('span.n', `${done}/${active.length}`), h('span', ' cards in')),
-        h('p.muted.small', 'Anyone who has not chosen counts as STAY, or WITHDRAW if their bill is due.'),
-        h('button.btn.primary.big' + (done === active.length ? '.pulse' : ''), { onclick: () => once(lockAndReveal) }, 'Lock and reveal'),
+        h('div.big-count', h('span.n', `${done}/${active.length}`), h('span', ' have chosen')),
+        h('p.muted.small', 'Anyone who has not chosen counts as HOLD.'),
+        h('p.host-only' + (pv.crashed ? '.bad' : ''), `If you lock now: ${money(pv.total)} asked, bank has ${money(pv.cash)}. `,
+          h('b', pv.crashed ? 'The bank would CRASH.' : 'The bank would hold.')),
+        h('button.btn.primary.big' + (done === active.length ? '.pulse' : ''), { onclick: () => once(lockChoices) }, 'Lock choices'),
       );
     }
-    case 'calling': {
-      const c = game.calling;
-      const pid = c.order[c.index];
-      const p = pById(pid);
+    case 'results': {
+      if (!res) return h('div.step-body', h('p', 'Working…'));
+      const over = E.gameOverAfter(res);
       return h('div.step-body',
-        h('p.kicker', `Caller ${c.index + 1} of ${c.order.length}`),
-        h('div.caller', p ? p.name : '—', p && !online(p) ? h('span.off', ' (offline)') : null),
-        h('p.muted.small', p?.bot ? 'Test player is choosing…' : 'Waiting for them to choose on their screen.'),
-        p && !p.bot && h('div.row.caller-pick', h('span.muted.small', 'Heard them say it? Set it: '),
-          E.CHOICES.map((ch) => h('button.btn.small-btn', {
-            disabled: ch === 'STAY' && bills()[pid] === round(),
-            onclick: () => once(async () => { if (game.calling?.order?.[game.calling.index] === pid) await setChoiceFor({ ...p, pid }, ch); }),
-          }, ch))),
-        h('button.btn', { onclick: () => once(async () => useDefaultForCaller(pid)) }, `Use default for ${p?.name || 'them'}`),
-        callLog(c),
+        h('p.result-line' + (res.crashed ? '.crash' : '.ok'), res.crashed
+          ? `The bank CRASHED. ${money(res.total)} was asked for and it had ${money(res.cash)}. Rushers were paid, every other account was cut in half. Game over.`
+          : `The bank held. ${money(res.total)} was asked for out of ${money(res.cash)}. Cash left: ${money(res.cashAfter)}.`),
+        !res.crashed && over && h('p', `That was Round ${E.MAX_ROUNDS}. The class made it without a crash.`),
+        h('button.btn.primary.big', { onclick: () => once(nextRound) }, over ? 'Show final scores' : `Start Round ${r + 1}`),
       );
     }
-    case 'called':
-      return h('div.step-body',
-        h('p', 'Everyone has been called.'),
-        callLog(game.calling),
-        h('button.btn.primary.big', { onclick: () => once(lockAndReveal) }, 'Pay the line'),
-      );
-    case 'paying': {
-      const len = (res?.line || []).length;
-      const shown = game.reveal?.shown || 0;
-      return h('div.step-body',
-        h('p', len ? `In line: ${len}. Paid so far: ${shown}.` : 'Nobody is in line this round.'),
-        res && h('p.muted.small', res.crashed
-          ? `Heads up: the bank crashes at person ${res.crashIndex + 1} in line.`
-          : 'Everyone in line gets paid this round.'),
-        shown < len
-          ? h('div.row',
-            h('button.btn.primary.big', { onclick: () => once(payNext) }, 'Pay next in line'),
-            h('button.btn', { onclick: () => once(payAll), disabled: game.reveal?.auto }, game.reveal?.auto ? 'Paying…' : 'Pay the rest'))
-          : h('button.btn.primary.big', { onclick: () => once(finishRound) }, res?.crashed ? 'Apply the crash' : 'Pay interest, finish round'),
-      );
-    }
-    case 'results':
-      return h('div.step-body',
-        res && h('p.result-line' + (res.crashed ? '.crash' : '.ok'), res.crashed
-          ? `The bank crashed. ${res.total ? money(res.total) + ' was paid out before the doors closed.' : ''} Every account was cut in half.`
-          : `No crash. ${money(res.total)} paid out of ${money(res.crash)}. Savers collected interest.`),
-        h('button.btn.primary.big', { onclick: () => once(nextRound) }, r >= 8 ? 'Final scores' : `Start Round ${r + 1}`),
-      );
     default:
       return null;
   }
 }
 
-function callLog(c) {
-  if (!c?.order) return null;
-  return h('ol.call-log', c.order.map((pid, idx) => {
-    const ch = c.log?.[pid];
-    return h('li' + (idx === c.index ? '.now' : ''), h('span', nameOf(pid)), ch ? h('span.tag.' + ch.toLowerCase(), ch) : h('span.muted', idx < c.index ? 'skipped' : '…'));
-  }));
+function headline(o) {
+  if (!o) return '';
+  if (o.crashed) return `The bank crashed in Round ${o.crashRound}.`;
+  if (o.rounds >= E.MAX_ROUNDS) return `The bank held for all ${E.MAX_ROUNDS} rounds. The class wins!`;
+  return `The hosts ended the game after Round ${o.rounds}. The bank did not crash.`;
 }
 
 function endedPanel() {
+  const o = game.outcome || outcomeNow();
   const ps = plist().slice().sort((a, b) => E.scoreOf(b) - E.scoreOf(a));
   const top = ps.length ? E.scoreOf(ps[0]) : 0;
-  const crashes = Object.values(game.results || {}).filter((x) => x.crashed && x.applied).length;
+  const u = undoTarget();
   return h('div.panel.round',
-    h('p.kicker', 'After Round 8 every account is paid in full'),
+    h('p.kicker', 'Game over'),
     h('h2', 'Final scores'),
-    h('p', crashes ? `The bank crashed ${crashes} time${crashes > 1 ? 's' : ''}. The class goal was not met.` : 'No crashes. The class met its goal.'),
+    h('p', headline(o)),
     h('ol.final', ps.map((p) => h('li' + (E.scoreOf(p) === top ? '.win' : ''), { 'data-rank': 1 + ps.filter((q) => E.scoreOf(q) > E.scoreOf(p)).length }, h('span', p.name), h('span.fig', money(E.scoreOf(p)))))),
     h('div.row',
       h('button.btn.primary', { onclick: () => downloadCSV('final') }, 'Download spreadsheet'),
@@ -1006,8 +777,8 @@ function endedPanel() {
     ),
     h('p.small.muted', 'Ended by mistake? ',
       h('button.link', { onclick: () => once(backToGame) }, `Go back to Round ${round()}`),
-      ' · ',
-      h('button.link.danger', { onclick: () => { const u = undoTarget(); if (confirm(`Undo Round ${u}? Everyone's money goes back to how it was at the start of Round ${u}, and its choices are cleared.`)) once(undoRound); } }, `Undo Round ${undoTarget()}`)),
+      u && ' · ',
+      u && h('button.link.danger', { onclick: () => { if (confirm(`Undo Round ${u}? Everyone's money and the bank's cash go back to how they were at the start of Round ${u}.`)) once(undoRound); } }, `Undo Round ${u}`)),
   );
 }
 
@@ -1016,63 +787,45 @@ function playersPanel() {
   const ps = plist();
   const r = round();
   const playing = !preGame();
-  const showChoice = ['choosing', 'calling', 'called', 'paying', 'results', 'talk', 'intro'].includes(game.step);
-  const res = game.results?.[rk(r)];
-  const waiting = Object.entries(joins).filter(([, j]) => j.status === 'waiting' || j.status === 'claim');
+  const showChoice = playing && game.status !== 'ended';
+  const res = results()[rk(r)];
+  const claims = Object.entries(joins).filter(([, j]) => j.status === 'claim');
+  const turnedAway = Object.values(joins).filter((j) => j.status === 'closed').length;
 
   return h('div.panel.table-panel',
     h('div.panel-head', h('h2', 'Depositors'), h('span.muted', `${ps.length} at the bank · ${ps.filter(online).length} online`)),
-    waiting.length > 0 && h('div.waiting',
-      h('p', 'Waiting at the door:'),
-      waiting.map(([uid, j]) => {
-        const seat = j.status === 'claim' && pById(j.claim);
-        return h('div.row',
-          seat ? h('span', h('b', j.name), ' says they are ', h('b', seat.name), ' on a new computer.') : h('span', h('b', j.name), ' wants to join.'),
-          seat
-            ? h('button.btn.small', { onclick: () => rebind(uid, { pid: j.claim, ...seat }) }, `Give them ${seat.name}'s seat`)
-            : h('button.btn.small', { onclick: () => admit(uid, cleanName(j.name)) }, 'Let in with $100'),
+    claims.length > 0 && h('div.waiting',
+      h('p', 'At the door:'),
+      claims.map(([uid, j]) => {
+        const seat = pById(j.claim);
+        return seat && h('div.row',
+          h('span', h('b', j.name), ' says they are ', h('b', seat.name), ' on a new computer.'),
+          h('button.btn.small', { onclick: () => rebind(uid, { pid: j.claim, ...seat }) }, `Give them ${seat.name}'s seat`),
           h('button.btn.small.ghost', { onclick: () => up({ [`joins/${uid}/status`]: 'ignored' }) }, 'Turn away'));
       }),
     ),
+    playing && turnedAway > 0 && h('p.muted.small', `${turnedAway} late arrival${turnedAway > 1 ? 's were' : ' was'} told the game has already started.`),
     h('table.ledger',
       h('thead', h('tr',
-        h('th', '#'), h('th.l', 'Name'), playing && h('th', 'Bill'), h('th', 'Account'), h('th', 'Pocket'),
-        playing && h('th', 'Score'), playing && showChoice && h('th', `R${r}`), h('th', ''))),
+        h('th', '#'), h('th.l', 'Name'), h('th', 'Account'), h('th', 'Pocket'),
+        playing && h('th', 'Score'), showChoice && h('th', `R${r}`), h('th', ''))),
       h('tbody', ps.map((p, idx) => {
-        const bill = bills()[p.pid];
-        const due = bill === r && playing;
-        const raw = playing ? rawChoice(p) : null;
-        const line = res?.line?.find((l) => l.pid === p.pid);
         let cell = null;
-        if (playing && showChoice) {
-          if (!E.isActive(p) && !res) cell = h('span.muted', p.out ? 'done' : '$0');
-          else if (game.step === 'choosing' || ((game.step === 'intro' || game.step === 'talk') && info().mode !== 'called')) cell = choicePicker(p, raw, due);
-          else if (game.step === 'intro' || game.step === 'talk') cell = h('span.muted', 'called');
-          else if (game.step === 'calling' || game.step === 'called') {
-            // Called rounds: the banker can correct anyone already called, or set the current caller.
-            const idx = game.calling?.order?.indexOf(p.pid) ?? -1;
-            const ci = game.step === 'called' ? Infinity : game.calling.index;
-            if (idx >= 0 && idx < ci) cell = choicePicker(p, raw, due, (c) => once(() => fixCalled(p, c)));
-            else if (idx >= 0 && idx === ci && !p.bot) cell = choicePicker(p, raw, due);
-            else cell = raw ? h('span.tag.' + raw.toLowerCase(), raw) : h('span.muted', '…');
-          }
-          else if (res) {
-            const f = res.final?.[p.pid];
-            cell = f ? h('span.tag.' + f.toLowerCase(), f, line && !line.paid ? ' ✗' : '') : h('span.muted', '—');
-          }
+        if (showChoice) {
+          const b = res?.byPlayer?.[p.pid];
+          if (game.step === 'results' && res) {
+            cell = b?.choice ? h('span.tag.' + b.choice.toLowerCase(), b.choice, b.paid === false ? ' ✗' : '') : h('span.muted', p.out ? 'done' : '—');
+          } else if (!E.isActive(p)) cell = h('span.muted', p.out ? 'done' : '$0');
+          else cell = choicePicker(p, rawChoice(p));
         }
-        return h('tr' + (p.out ? '.out' : '') + (due ? '.due' : ''),
+        return h('tr' + (p.out ? '.out' : ''),
           h('td.num', idx + 1),
           h('td.l', h('span.dot' + (online(p) ? '.on' : ''), { title: online(p) ? 'online' : 'offline' }), p.name),
-          playing && h('td', bill ? h('span' + (due ? '.due-tag' : ''), 'R' + bill) : '—'),
           h('td.num', money(p.account)),
           h('td.num', money(p.pocket)),
           playing && h('td.num.b', money(E.scoreOf(p))),
-          playing && showChoice && h('td', cell),
-          h('td', h('button.link', { onclick: () => {
-            if (game.step === 'paying') return toast('Finish paying the line first, then edit. Edits now would be overwritten.', 'bad');
-            ui.editing = p.pid; render();
-          } }, 'Edit')),
+          showChoice && h('td', cell),
+          h('td', h('button.link', { onclick: () => { ui.editing = p.pid; render(); } }, 'Edit')),
         );
       })),
     ),
@@ -1080,66 +833,26 @@ function playersPanel() {
   );
 }
 
-function choicePicker(p, raw, due, onPick) {
+function choicePicker(p, raw) {
   return h('span.picker', E.CHOICES.map((c) => h('button.pick' + (raw === c ? '.on.' + c.toLowerCase() : ''), {
     title: `Set ${p.name} to ${c}`,
-    disabled: c === 'STAY' && due,
-    onclick: () => (onPick ? onPick(c) : setChoiceFor(p, c)),
+    onclick: () => setChoiceFor(p, c),
   }, c[0])));
 }
 
 // ---------- side panel
 function sidePanel() {
-  const tabs = [['rumors', 'Rumors'], ['ledger', 'Ledger'], ['settings', 'Settings']];
+  const tabs = [['ledger', 'Ledger'], ['settings', 'Settings']];
   return h('div.panel.side',
     h('nav.tabs', tabs.map(([k, label]) => h('button' + (ui.tab === k ? '.on' : ''), { onclick: () => { ui.tab = k; render(); } }, label))),
-    h('div.side-body',
-      ui.tab === 'rumors' ? rumorsTab() : ui.tab === 'ledger' ? ledgerTab() : settingsTab()),
-  );
-}
-
-function rumorsTab() {
-  if (preGame()) return h('p.muted', 'Rumor slips can be sent once the game starts.');
-  const r = ui.rumorRound || round() || 1;
-  const ps = plist().filter((p) => !p.removed);
-  const sent = hostData.rumors?.[rk(r)] || {};
-  const suggested = E.rumorCountFor(r, ps.length) || E.rumorCountFor(2, ps.length);
-  if (ui.rumorText[r] == null) ui.rumorText[r] = E.RUMOR_TEXT[r] || E.RUMOR_TEXT[5];
-  const unsent = ps.filter((p) => !sent[p.pid]);
-
-  return h('div.rumors',
-    h('label.inline', 'Slips for ',
-      h('select', { onchange: (e) => { ui.rumorRound = +e.target.value; ui.rumorPick.clear(); render(); } },
-        [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('option', { value: n, selected: n === r }, `Round ${n}${E.ROUNDS[n - 1].rumors ? ' (rumor round)' : ''}`)))),
-    h('textarea', { 'data-k': 'rtext', rows: 3, oninput: (e) => (ui.rumorText[r] = e.target.value) }, ui.rumorText[r]),
-    h('div.row',
-      h('button.btn.small', {
-        onclick: () => {
-          const pool = unsent.filter(E.isActive).length >= suggested ? unsent.filter(E.isActive) : unsent;
-          ui.rumorPick = new Set(E.shuffle(pool.map((p) => p.pid)).slice(0, suggested));
-          render();
-        },
-      }, `Pick ${suggested} at random`),
-      h('button.link', { onclick: () => { ui.rumorPick.clear(); render(); } }, 'Clear'),
-    ),
-    h('ul.checklist', unsent.map((p) => h('li', h('label',
-      h('input', {
-        type: 'checkbox', checked: ui.rumorPick.has(p.pid),
-        onchange: (e) => { e.target.checked ? ui.rumorPick.add(p.pid) : ui.rumorPick.delete(p.pid); },
-      }), ' ', p.name)))),
-    h('button.btn.primary', { onclick: () => sendRumors(r, [...ui.rumorPick], ui.rumorText[r] || '') }, 'Send slips'),
-    Object.keys(sent).length > 0 && h('div.sent',
-      h('h3', `Sent for Round ${r}`),
-      h('ul', Object.entries(sent).map(([pid, text]) => h('li',
-        h('b', nameOf(pid)), h('span.muted', ` "${text}" `),
-        h('button.link', { onclick: () => takeBackRumor(r, pid) }, 'Take back'))))),
-    h('p.muted.small', 'Slips never change the crash number. They only matter if people react.'),
+    h('div.side-body', ui.tab === 'ledger' ? ledgerTab() : settingsTab()),
   );
 }
 
 function ledgerTab() {
   const ps = plist();
   const auto = localStorage.getItem('bankrun.autocsv') !== 'off';
+  const done = ROUND_NUMS.filter((n) => results()[rk(n)]);
   return h('div.ledger-tab',
     h('div.row',
       h('button.btn.small.primary', { onclick: () => downloadCSV('ledger') }, 'Download spreadsheet'),
@@ -1150,43 +863,43 @@ function ledgerTab() {
       type: 'checkbox', checked: auto,
       onchange: (e) => { localStorage.setItem('bankrun.autocsv', e.target.checked ? 'on' : 'off'); },
     }), ' Download a spreadsheet automatically after each round'),
+    h('h3', 'The bank (hosts only)'),
     h('div.scroll-x', h('table.mini',
-      h('thead', h('tr', h('th.l', 'Name'), h('th', 'Bill'), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('th', 'R' + n)))),
+      h('thead', h('tr', h('th', 'Rd'), h('th', 'Cash at start'), h('th', 'Asked'), h('th', 'Result'), h('th', 'Cash left'))),
+      h('tbody', done.map((n) => {
+        const x = results()[rk(n)];
+        return h('tr', h('td', n), h('td.num', money(x.cash)), h('td.num', money(x.total)), h('td', x.crashed ? 'CRASH' : 'held'), h('td.num', money(x.cashAfter)));
+      })),
+    )),
+    h('h3', 'Account after each round'),
+    h('div.scroll-x', h('table.mini',
+      h('thead', h('tr', h('th.l', 'Name'), ROUND_NUMS.map((n) => h('th', 'R' + n)))),
       h('tbody', ps.map((p) => h('tr',
         h('td.l', p.name),
-        h('td', bills()[p.pid] ? 'R' + bills()[p.pid] : ''),
-        [1, 2, 3, 4, 5, 6, 7, 8].map((n) => {
-          const b = game.results?.[rk(n)]?.applied ? game.results[rk(n)].byPlayer?.[p.pid] : null;
+        ROUND_NUMS.map((n) => {
+          const b = results()[rk(n)]?.byPlayer?.[p.pid];
           return h('td.num', b ? money(b.account) : '');
         })))),
     )),
-    h('p.muted.small', 'Account balance after each round. The spreadsheet also has choices, pockets and every line in order.'),
+    h('p.muted.small', 'The spreadsheet also has every choice and pocket.'),
   );
 }
 
 function settingsTab() {
-  const crash = game.crash || game.crashEdit || E.crashNumbersFor(Math.max(plist().length, 1));
   return h('div.settings',
-    h('h3', 'Crash numbers'),
-    h('div.crash-edit', crash.map((c, i) => h('label', h('span', 'R' + (i + 1)),
-      h('input.num', {
-        'data-k': 'scrash' + i, type: 'number', step: 10, min: 0, value: c,
-        onchange: (e) => {
-          const next = crash.slice();
-          next[i] = Math.max(0, Math.round(+e.target.value / 10) * 10);
-          up(preGame() ? { 'game/crashEdit': next, 'game/crashFrozen': null } : { 'game/crash': next });
-        },
-      })))),
+    h('h3', 'Bank’s cash'),
+    preGame()
+      ? h('p.small', `Set when Round 1 starts: players × $100 × 75% (now ${money(E.bankStartFor(playersList(game).length))}). It can’t be changed.`)
+      : h('p.small', `Started with ${money(bank().start)} for ${bank().players} players. Now ${money(bank().cash)}. It only goes down when people take money out, and it can’t be changed.`),
     h('h3', 'Late arrivals'),
-    h('label.check', h('input', { type: 'checkbox', checked: !!game.acceptNew, onchange: (e) => up({ 'game/acceptNew': e.target.checked }) }),
-      ' Let new players in automatically after the game starts (they get $100 and no bill card). When off, they wait at the door for you.'),
+    h('p.small', 'Nobody new can join after Round 1 starts. A student whose computer dies can type the same code and name to get their own seat back.'),
     h('h3', 'This screen'),
-    h('p.small', isDriver() ? 'This screen is in control: it lets players in, runs test players and pays the line.' : 'Another host screen is in control.'),
+    h('p.small', isDriver() ? 'This screen is in control: it lets players in and runs test players.' : 'Another host screen is in control.'),
     !isDriver() && h('button.btn.small', { onclick: () => up({ 'game/driver': be.uid }) }, 'Take control here'),
     h('h3.danger', 'Big buttons'),
     h('div.stack',
-      !preGame() && h('button.btn.small', { onclick: () => { if (confirm('End the game now and show final scores?')) endGame(); } }, 'End game now'),
-      !preGame() && h('button.btn.small', { onclick: () => { if (confirm('Restart from the lobby? Everyone goes back to $100, the ledger is cleared, and new bill cards are dealt at start.')) restartGame(); } }, 'Restart game (same players)'),
+      !preGame() && game.status !== 'ended' && h('button.btn.small', { onclick: () => { if (confirm('End the game now and show final scores?')) endGame(); } }, 'End game now'),
+      !preGame() && h('button.btn.small', { onclick: () => { if (confirm('Restart from the waiting room? Everyone goes back to $100 and the ledger is cleared.')) restartGame(); } }, 'Restart game (same players)'),
       h('button.btn.small.danger', { onclick: () => { if (confirm(`Delete game ${code} completely? This cannot be undone.`)) deleteGame(); } }, 'Delete this game'),
     ),
   );
@@ -1194,13 +907,12 @@ function settingsTab() {
 
 // ---------- edit player
 function editModal(pid) {
-  const p = pById(pid);
+  const p = plist().find((x) => x.pid === pid);
   if (!p) { ui.editing = null; return null; }
   const f = {
     name: h('input', { 'data-k': 'm-name', value: p.name }),
     account: h('input.num', { 'data-k': 'm-account', type: 'number', step: 10, min: 0, value: p.account || 0 }),
     pocket: h('input.num', { 'data-k': 'm-pocket', type: 'number', min: 0, value: p.pocket || 0 }),
-    bill: h('select', { 'data-k': 'm-bill' }, h('option', { value: '' }, 'none'), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('option', { value: n, selected: bills()[pid] === n }, 'Round ' + n))),
     out: h('input', { 'data-k': 'm-out', type: 'checkbox', checked: !!p.out }),
   };
   const close = () => { ui.editing = null; render(); };
@@ -1208,15 +920,15 @@ function editModal(pid) {
     h('form.modal', {
       onsubmit: async (e) => {
         e.preventDefault();
-        await savePlayer(pid, { name: f.name.value, account: f.account.value, pocket: f.pocket.value, bill: f.bill.value, out: f.out.checked });
+        await savePlayer(pid, { name: f.name.value, account: f.account.value, pocket: f.pocket.value, out: f.out.checked });
         close();
       },
     },
       h('h2', 'Edit ', p.name),
       h('label', 'Name', f.name),
-      h('div.two', h('label', 'In account ($)', f.account), h('label', 'In pocket ($)', f.pocket)),
-      !preGame() && h('label', 'Bill card', f.bill),
-      h('label.check', f.out, ' Finished banking (rushed and was paid)'),
+      !preGame() && h('div.two', h('label', 'In account ($)', f.account), h('label', 'In pocket ($)', f.pocket)),
+      !preGame() && h('label.check', f.out, ' Finished banking (rushed and was paid)'),
+      !preGame() && h('p.muted.small', 'Changing money here does not change the bank’s cash.'),
       h('div.row',
         h('button.btn.primary', { type: 'submit' }, 'Save'),
         h('button.btn', { type: 'button', onclick: close }, 'Cancel'),

@@ -109,7 +109,7 @@ label.inline select { width: auto; display: inline-block; }
 .toast.gone { opacity: 0; transform: translateY(6px); }
 
 .tag { font: 700 .68rem/1 var(--sans); letter-spacing: .08em; padding: .3em .45em; border: 1.5px solid currentColor; display: inline-block; white-space: nowrap; }
-.tag.stay { color: var(--green); }
+.tag.hold { color: var(--green); }
 .tag.withdraw { color: var(--ink); }
 .tag.rush { color: var(--red); }
 
@@ -163,11 +163,11 @@ label.inline select { width: auto; display: inline-block; }
 .choice:hover:not(:disabled) { background: var(--paper-2); }
 .choice-name { font: 700 1.25rem/1 var(--sans); letter-spacing: .1em; }
 .choice-sub { font: .9rem/1.3 var(--serif); color: var(--ink-2); }
-.choice.stay .choice-name { color: var(--green); }
+.choice.hold .choice-name { color: var(--green); }
 .choice.rush .choice-name { color: var(--red); }
 .choice.on { color: var(--paper); }
 .choice.on .choice-name, .choice.on .choice-sub { color: var(--paper); }
-.choice.stay.on { background: var(--green); border-color: var(--green); }
+.choice.hold.on { background: var(--green); border-color: var(--green); }
 .choice.withdraw.on { background: var(--ink); }
 .choice.rush.on { background: var(--red); border-color: var(--red); }
 .choice:disabled { opacity: .45; cursor: not-allowed; }
@@ -270,7 +270,7 @@ table.ledger tr.due td { background: rgba(158, 43, 32, .06); }
 .pick:last-child { border-right: 0; }
 .pick:disabled { opacity: .3; cursor: not-allowed; }
 .pick.on { color: var(--paper); }
-.pick.on.stay { background: var(--green); }
+.pick.on.hold { background: var(--green); }
 .pick.on.withdraw { background: var(--ink); }
 .pick.on.rush { background: var(--red); }
 .empty { color: var(--muted); font-style: italic; padding: 1rem 0; }
@@ -396,10 +396,10 @@ table.ledger th.x { color: var(--red); }
 .callout-big { font: 700 1.35rem/1.25 var(--serif); margin: 0 !important; }
 .rule-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
 .rule-card { border: 2px solid var(--ink); background: var(--paper); padding: .9rem 1rem; }
-.rule-card.stay { border-color: var(--green); }
+.rule-card.hold { border-color: var(--green); }
 .rule-card.rush { border-color: var(--red); }
 .rule-card-name { font: 700 1.5rem/1 var(--sans); letter-spacing: .1em; margin: 0 0 .5rem !important; }
-.rule-card.stay .rule-card-name { color: var(--green); }
+.rule-card.hold .rule-card-name { color: var(--green); }
 .rule-card.rush .rule-card-name { color: var(--red); }
 .rule-card-what { font: 700 1.15rem/1.3 var(--serif); }
 .rule-card-detail { font-size: 1rem; line-height: 1.45; color: var(--ink-2); margin: 0 !important; }
@@ -414,7 +414,7 @@ table.ledger th.x { color: var(--red); }
 .ex-line .l, .rounds-table .l { text-align: left; }
 .ex-line td:nth-child(4), .ex-line td:nth-child(5) { font-family: var(--mono); }
 .ex-line tr.unpaid td { color: var(--red); background: var(--red-soft); }
-.rounds-table td:first-child, .rounds-table td:nth-child(2) { font-family: var(--mono); }
+.rounds-table td:first-child { font-family: var(--serif, inherit); }
 .big-list { margin: 0 0 1rem; padding-left: 1.3rem; font-size: 1.2rem; line-height: 1.45; }
 .big-list li { margin-bottom: .6rem; }
 .slide-dots { display: flex; gap: .4rem; justify-content: center; margin-top: 1.2rem; }
@@ -455,3 +455,8 @@ table.ledger th.x { color: var(--red); }
 .slide.huge .small { font-size: clamp(1rem, 1.3vw, 1.25rem); }
 .play.wide { max-width: 1040px; }
 .rule-cards + .small { margin-top: .9rem !important; }
+
+/* Projector crash stamp: sits under the headline instead of over it. */
+.stamp-wrap { text-align: center; margin-top: 2.6rem; }
+.stamp-wrap .stamp { position: relative; top: auto; left: auto; display: inline-block; transform: rotate(-6deg); animation: stamp-in .35s cubic-bezier(.2, 1.6, .5, 1); }
+@keyframes stamp-in { from { transform: rotate(-6deg) scale(2.2); opacity: 0; } }

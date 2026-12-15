@@ -1,6 +1,6 @@
 // One small interface over either Firebase Realtime Database or a local
 // demo store (localStorage, shared between tabs of one browser).
-import config from './firebase-config.js';
+import config from './firebase-config.js?v=20261214220132';
 
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
 
