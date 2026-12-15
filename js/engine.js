@@ -3,7 +3,7 @@
 //
 // The handout in short:
 //  - Everyone starts with $100 in the account and $0 in the pocket.
-//  - The bank's cash = players x $100 x 75%, set when Round 1 starts. It is never refilled.
+//  - The bank has a fixed amount of cash, set by the hosts' desk when Round 1 starts. It is never refilled.
 //  - Each round everyone picks HOLD, WITHDRAW or RUSH at the same time. No choice = HOLD.
 //  - All WITHDRAW and RUSH requests of the round are added up.
 //      total <= cash left: everyone is paid, HOLD gets $5, the cash goes down by the total.
@@ -16,7 +16,6 @@
 
 export const MAX_ROUNDS = 10;
 export const START_ACCOUNT = 100;
-export const RESERVE = 0.75;           // share of the class's deposits the bank keeps as cash
 export const HOLD_PAY = 5;
 export const CHOICES = ['HOLD', 'WITHDRAW', 'RUSH'];
 
@@ -26,8 +25,6 @@ export const rushPays = (account) => Math.floor((Math.max(0, account) * 6) / 10)
 export const withdrawPays = (account) => Math.min(20, Math.max(0, account));            // $20, or what is left
 export const afterCrash = (account) => Math.floor(Math.max(0, account) / 2);            // cut in half
 
-// The bank's cash at the start: players x $100 x 75%.
-export const bankStartFor = (n) => Math.floor(Math.max(0, n | 0) * START_ACCOUNT * RESERVE);
 
 // ---- randomness ----
 export function randInt(max) {

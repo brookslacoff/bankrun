@@ -1,10 +1,10 @@
 // Player screen: join with a code and a name, then pick each round.
-import { connect } from './backend.js?v=20261214220132';
-import * as E from './engine.js?v=20261214220132';
-import { slideView } from './slides.js?v=20261214220132';
+import { connect } from './backend.js?v=20261214220654';
+import * as E from './engine.js?v=20261214220654';
+import { slideView } from './slides.js?v=20261214220654';
 import {
   $, h, mount, money, param, rk, clock, timeLeft, toast, cleanCode, cleanName, demoBanner, playersList, ordinal, connectOrExplain,
-} from './common.js?v=20261214220132';
+} from './common.js?v=20261214220654';
 
 const app = $('#app');
 const be = await connectOrExplain(connect, app);

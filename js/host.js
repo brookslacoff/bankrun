@@ -5,14 +5,15 @@
 //   hostData/        hosts only: everyone's money, the bank's cash, every round's result.
 //   private/<uid>    one student only: their own passbook and their own history.
 //   choices/rN/<uid> written by each student, read by the hosts only.
-import { connect } from './backend.js?v=20261214220132';
-import * as E from './engine.js?v=20261214220132';
-import { detailRows } from './sheet.js?v=20261214220132';
-import { slideView, slideCount } from './slides.js?v=20261214220132';
+import { connect } from './backend.js?v=20261214220654';
+import * as E from './engine.js?v=20261214220654';
+import { detailRows } from './sheet.js?v=20261214220654';
+import { bankStartFor } from './bank.js?v=20261214220654';
+import { slideView, slideCount } from './slides.js?v=20261214220654';
 import {
   $, $$, h, mount, money, rk, clock, timeLeft, toast, newCode, cleanCode, cleanName,
   demoBanner, playersList, connectOrExplain, safeCell,
-} from './common.js?v=20261214220132';
+} from './common.js?v=20261214220654';
 
 const app = $('#app');
 const be = await connectOrExplain(connect, app);
@@ -224,11 +225,13 @@ async function addBots(n) {
   await up(upd);
 }
 
+const atDoor = () => Object.values(joins).filter((j) => j?.name && !j.status).length;
 async function startGame() {
   if (!preGame()) return;
   const ps = playersList(game);
   if (!ps.length) return toast('Nobody has joined yet.', 'bad');
-  const cash = E.bankStartFor(ps.length);
+  if (atDoor() && !confirm(`${atDoor()} student(s) are still being let in. Once Round 1 starts they can't join. Start anyway?`)) return;
+  const cash = bankStartFor(ps.length);
   const moneyMap = Object.fromEntries(ps.map((p) => [p.pid, { account: E.START_ACCOUNT, pocket: 0, out: false }]));
   await up({
     'game/status': 'playing', 'game/round': 1, 'game/step': 'intro', 'game/openKey': null, 'game/pausedKey': null,
@@ -286,8 +289,10 @@ function preview() {
 async function lockChoices() {
   if (!at('choosing')) return;
   const r = round();
-  // A student may have tapped a moment ago: read the newest choices from the server first.
-  try { const fresh = await be.get(`${G}/choices/${rk(r)}`); if (fresh) choices[rk(r)] = { ...(choices[rk(r)] || {}), ...fresh }; } catch { /* use what we have */ }
+  // 1) Close choices on the server. From now on every student tap is refused, so nothing can sneak in uncounted.
+  await up({ 'game/openKey': null, 'game/pausedKey': null });
+  // 2) Read the final choices from the server (includes any tap made just before the close).
+  try { const fresh = await be.get(`${G}/choices/${rk(r)}`); choices[rk(r)] = fresh || {}; } catch { /* use what we have */ }
   const players = enginePlayers();
   const raw = {};
   for (const p of plist()) { const c = rawChoice(p, r); if (c) raw[p.pid] = c; }
@@ -418,6 +423,7 @@ async function savePlayer(pid, f) {
     const moneyMap = { ...(hostData.money || {}), [pid]: m };
     upd[`hostData/money/${pid}`] = m;
     if (!p.bot && p.uid) upd[`private/${p.uid}`] = privFor(pid, moneyMap, results());
+    if (game.status === 'ended') upd[`game/outcome/scores/${pid}`] = { name: cleanName(f.name) || p.name, score: m.account + m.pocket };
   }
   await up(upd);
   toast(`${p.name} updated.`);
@@ -477,13 +483,14 @@ function processJoins() {
     const name = cleanName(j.name);
     const same = ps.find((p) => !p.bot && p.name.toLowerCase() === name.toLowerCase());
     if (same) {
-      // Seat holder still online: could be a different kid with the same name. Let the hosts decide.
-      if (presence[same.uid]) up({ [`joins/${uid}/status`]: 'claim', [`joins/${uid}/claim`]: same.pid });
+      // During the game a seat holds someone's money: a host must OK the move (a kid could type a classmate's name).
+      // In the waiting room nothing is at stake, so an offline seat moves on its own.
+      if (!preGame() || presence[same.uid]) up({ [`joins/${uid}/status`]: 'claim', [`joins/${uid}/claim`]: same.pid });
       else rebind(uid, same);
       continue;
     }
     // Nobody new can join once Round 1 has started.
-    if (preGame()) admit(uid, name);
+    if (preGame()) { admit(uid, name); ps.push({ name, uid, pid: '?' }); }
     else up({ [`joins/${uid}/status`]: 'closed' });
   }
 }
@@ -587,6 +594,7 @@ setInterval(() => { const t = $('#host-timer'); if (t && game?.timer) t.textCont
 
 function render() {
   if (!game) return;
+  if (!ready()) return mount(app, demoBanner(be), h('main.play', h('div.panel.center', h('p', 'Loading the desk\u2026'))));
   const scroll = { x: window.scrollX, y: window.scrollY, side: $('.side-body')?.scrollTop };
   const snap = snapshotInputs();
   mount(app,
@@ -632,9 +640,10 @@ function lobbyPanel() {
     h('h2', 'Waiting for depositors'),
     h('p', 'Students go to this site, type ', h('b', code), ' and their name.'),
     h('div.big-count', h('span.n', n), h('span', n === 1 ? ' depositor at the bank' : ' depositors at the bank')),
+    atDoor() > 0 && h('p.notice', `${atDoor()} still being let in\u2026`, !isDriver() ? ' This desk is not in control: click Take control here if it stays stuck.' : ''),
     h('div.callout.host-only',
       h('p.callout-label', 'Bank’s cash (hosts only)'),
-      h('p', `${n} players × $100 × 75% = `, h('b', money(E.bankStartFor(n)))),
+      h('p', `${n} players × $100 × 75% = `, h('b', money(bankStartFor(n)))),
       h('p.muted.small', 'Set when Round 1 starts and never changed after that. Nobody can join once Round 1 starts.'),
     ),
     h('div.row', h('button.btn.primary.big', { onclick: () => once(showRules), disabled: !n }, 'Start the game: show the rules')),
@@ -889,7 +898,7 @@ function settingsTab() {
   return h('div.settings',
     h('h3', 'Bank’s cash'),
     preGame()
-      ? h('p.small', `Set when Round 1 starts: players × $100 × 75% (now ${money(E.bankStartFor(playersList(game).length))}). It can’t be changed.`)
+      ? h('p.small', `Set when Round 1 starts: players × $100 × 75% (now ${money(bankStartFor(playersList(game).length))}). It can’t be changed.`)
       : h('p.small', `Started with ${money(bank().start)} for ${bank().players} players. Now ${money(bank().cash)}. It only goes down when people take money out, and it can’t be changed.`),
     h('h3', 'Late arrivals'),
     h('p.small', 'Nobody new can join after Round 1 starts. A student whose computer dies can type the same code and name to get their own seat back.'),
@@ -898,7 +907,7 @@ function settingsTab() {
     !isDriver() && h('button.btn.small', { onclick: () => up({ 'game/driver': be.uid }) }, 'Take control here'),
     h('h3.danger', 'Big buttons'),
     h('div.stack',
-      !preGame() && game.status !== 'ended' && h('button.btn.small', { onclick: () => { if (confirm('End the game now and show final scores?')) endGame(); } }, 'End game now'),
+      !preGame() && game.status !== 'ended' && h('button.btn.small', { onclick: () => { if (confirm('End the game now? Everyone\u2019s final money will be shown on the projector and on every student\u2019s screen.')) endGame(); } }, 'End game now'),
       !preGame() && h('button.btn.small', { onclick: () => { if (confirm('Restart from the waiting room? Everyone goes back to $100 and the ledger is cleared.')) restartGame(); } }, 'Restart game (same players)'),
       h('button.btn.small.danger', { onclick: () => { if (confirm(`Delete game ${code} completely? This cannot be undone.`)) deleteGame(); } }, 'Delete this game'),
     ),

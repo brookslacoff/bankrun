@@ -1,9 +1,9 @@
 // Projector screen: the front page everyone looks at. Shows nothing secret:
 // no balances, no choices, no amounts taken out, never the bank's cash. Final scores appear at the end.
-import { connect } from './backend.js?v=20261214220132';
-import * as E from './engine.js?v=20261214220132';
-import { slideView } from './slides.js?v=20261214220132';
-import { $, h, mount, money, param, clock, timeLeft, cleanCode, demoBanner, playersList, connectOrExplain } from './common.js?v=20261214220132';
+import { connect } from './backend.js?v=20261214220654';
+import * as E from './engine.js?v=20261214220654';
+import { slideView } from './slides.js?v=20261214220654';
+import { $, h, mount, money, param, clock, timeLeft, cleanCode, demoBanner, playersList, connectOrExplain } from './common.js?v=20261214220654';
 
 const app = $('#app');
 const be = await connectOrExplain(connect, app);
