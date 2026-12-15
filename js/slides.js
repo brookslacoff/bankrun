@@ -1,8 +1,8 @@
 // The rules slideshow. The hosts flip slides; students and the projector see the same slide at the same time.
 // Written for 9th graders: short sentences, one idea per slide.
 // It never shows the real bank's cash: only the hosts know that.
-import * as E from './engine.js?v=20261214220654';
-import { h, money } from './common.js?v=20261214220654';
+import * as E from './engine.js?v=20261214222325';
+import { h, money } from './common.js?v=20261214222325';
 
 // The worked example is computed by the real engine with a MADE-UP bank, so it always matches the rules.
 const EX_CASH = 150;

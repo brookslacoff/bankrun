@@ -1,5 +1,5 @@
 // Small DOM and formatting helpers shared by every screen.
-import { money } from './engine.js?v=20261214220654';
+import { money } from './engine.js?v=20261214222325';
 export { money };
 
 export const $ = (sel, root = document) => root.querySelector(sel);

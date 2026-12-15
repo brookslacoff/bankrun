@@ -5,15 +5,15 @@
 //   hostData/        hosts only: everyone's money, the bank's cash, every round's result.
 //   private/<uid>    one student only: their own passbook and their own history.
 //   choices/rN/<uid> written by each student, read by the hosts only.
-import { connect } from './backend.js?v=20261214220654';
-import * as E from './engine.js?v=20261214220654';
-import { detailRows } from './sheet.js?v=20261214220654';
-import { bankStartFor } from './bank.js?v=20261214220654';
-import { slideView, slideCount } from './slides.js?v=20261214220654';
+import { connect } from './backend.js?v=20261214222325';
+import * as E from './engine.js?v=20261214222325';
+import { detailRows } from './sheet.js?v=20261214222325';
+import { bankStartFor, bankRuleText, DEFAULT_PERCENT } from './bank.js?v=20261214222325';
+import { slideView, slideCount } from './slides.js?v=20261214222325';
 import {
   $, $$, h, mount, money, rk, clock, timeLeft, toast, newCode, cleanCode, cleanName,
   demoBanner, playersList, connectOrExplain, safeCell,
-} from './common.js?v=20261214220654';
+} from './common.js?v=20261214222325';
 
 const app = $('#app');
 const be = await connectOrExplain(connect, app);
@@ -163,6 +163,8 @@ const nameOf = (pid) => pById(pid)?.name || pid;
 const online = (p) => p.bot || !!presence[p.uid];
 const results = () => hostData.results || {};
 const bank = () => hostData.bank || {};
+const bankSetting = () => hostData.bankSetting || { mode: 'percent', percent: DEFAULT_PERCENT };
+const startCash = () => bankStartFor(playersList(game).length, bankSetting());
 const moneyOf = (pid) => hostData.money?.[pid] || { account: E.START_ACCOUNT, pocket: 0, out: false };
 // Players in seat order, with their money (which lives in hostData).
 const plist = () => playersList(game).map((p) => ({ ...p, ...moneyOf(p.pid), out: !!moneyOf(p.pid).out }));
@@ -231,14 +233,14 @@ async function startGame() {
   const ps = playersList(game);
   if (!ps.length) return toast('Nobody has joined yet.', 'bad');
   if (atDoor() && !confirm(`${atDoor()} student(s) are still being let in. Once Round 1 starts they can't join. Start anyway?`)) return;
-  const cash = bankStartFor(ps.length);
+  const cash = bankStartFor(ps.length, bankSetting());
   const moneyMap = Object.fromEntries(ps.map((p) => [p.pid, { account: E.START_ACCOUNT, pocket: 0, out: false }]));
   await up({
     'game/status': 'playing', 'game/round': 1, 'game/step': 'intro', 'game/openKey': null, 'game/pausedKey': null,
     'game/timer': null, 'game/paused': null, 'game/startedAt': be.now(), 'game/slide': null, 'game/endedFrom': null,
     'game/talk': null, 'game/crashed': null, 'game/outcome': null,
     choices: null, private: null,
-    hostData: { money: moneyMap, bank: { start: cash, cash, players: ps.length } },
+    hostData: { money: moneyMap, bank: { start: cash, cash, players: ps.length }, bankSetting: bankSetting() },
   });
   // Each student's passbook (separate write: "private" was cleared above).
   await up(privUpdates(moneyMap, {}));
@@ -375,7 +377,7 @@ async function restartGame() {
     'game/status': 'lobby', 'game/round': 0, 'game/step': 'lobby', 'game/openKey': null, 'game/timer': null,
     'game/paused': null, 'game/pausedKey': null, 'game/timerHeld': null, 'game/slide': null, 'game/endedFrom': null,
     'game/talk': null, 'game/crashed': null, 'game/outcome': null,
-    choices: null, hostData: null, private: null,
+    choices: null, 'hostData/money': null, 'hostData/bank': null, 'hostData/results': null, private: null,
   });
   toast('Back to the waiting room. Same players, fresh $100 each.');
 }
@@ -641,11 +643,7 @@ function lobbyPanel() {
     h('p', 'Students go to this site, type ', h('b', code), ' and their name.'),
     h('div.big-count', h('span.n', n), h('span', n === 1 ? ' depositor at the bank' : ' depositors at the bank')),
     atDoor() > 0 && h('p.notice', `${atDoor()} still being let in\u2026`, !isDriver() ? ' This desk is not in control: click Take control here if it stays stuck.' : ''),
-    h('div.callout.host-only',
-      h('p.callout-label', 'Bank’s cash (hosts only)'),
-      h('p', `${n} players × $100 × 75% = `, h('b', money(bankStartFor(n)))),
-      h('p.muted.small', 'Set when Round 1 starts and never changed after that. Nobody can join once Round 1 starts.'),
-    ),
+    bankControl(),
     h('div.row', h('button.btn.primary.big', { onclick: () => once(showRules), disabled: !n }, 'Start the game: show the rules')),
     h('p.muted.small', 'Everyone’s screen and the projector switch to the rules slides. You flip through them and talk the class through it. Round 1 starts from the last slide.'),
     h('button.link', { onclick: () => { if (confirm('Skip the rules and start Round 1 now?')) once(startGame); }, disabled: !n }, 'Skip the rules and start Round 1'),
@@ -655,6 +653,33 @@ function lobbyPanel() {
       h('div.row', botsInput, h('button.btn.small', { onclick: () => addBots(Math.max(1, Math.min(30, ui.addBots || 1))) }, 'Add test players')),
       playersList(game).some((p) => p.bot) && h('button.link', { onclick: () => up(Object.fromEntries(playersList(game).filter((p) => p.bot).map((p) => [`game/players/${p.pid}`, null]))) }, 'Remove all test players'),
     ),
+  );
+}
+
+// Starting cash, chosen before Round 1: a percent of the class's deposits, or an exact amount.
+function bankControl() {
+  const st = bankSetting();
+  const n = playersList(game).length;
+  const save = (next) => up({ 'hostData/bankSetting': { ...st, ...next } });
+  const pct = h('input.num', {
+    'data-k': 'bank-pct', type: 'number', min: 0, max: 1000, step: 5, value: st.percent ?? DEFAULT_PERCENT,
+    onchange: (e) => save({ mode: 'percent', percent: Math.max(0, Math.round(+e.target.value || 0)) }),
+  });
+  const amt = h('input.num', {
+    'data-k': 'bank-amt', type: 'number', min: 0, step: 10, value: st.amount ?? '', placeholder: '600',
+    onchange: (e) => (e.target.value === '' ? save({ mode: 'percent' }) : save({ mode: 'amount', amount: Math.max(0, Math.round(+e.target.value)) })),
+  });
+  return h('div.callout.host-only.bank-control',
+    h('p.callout-label', 'Bank\u2019s starting cash (hosts only)'),
+    // The number boxes sit outside the labels, so clicking a box types in it instead of toggling the radio.
+    h('div.row.bank-opt',
+      h('label.check', h('input', { type: 'radio', name: 'bankmode', checked: st.mode !== 'amount', onchange: () => save({ mode: 'percent' }) }),
+        ' Percent of what the class deposits:'), pct, h('span', '%')),
+    h('div.row.bank-opt',
+      h('label.check', h('input', { type: 'radio', name: 'bankmode', checked: st.mode === 'amount', onchange: () => save({ mode: 'amount', amount: st.amount ?? bankStartFor(n, { percent: st.percent }) }) }),
+        ' Exact amount: $'), amt),
+    h('p', `${bankRuleText(n, st)} = `, h('b', money(startCash()))),
+    h('p.muted.small', 'You can change this until Round 1 starts. Then it is fixed and only goes down when people take money out. Students never see it. Nobody can join once Round 1 starts.'),
   );
 }
 
@@ -898,7 +923,7 @@ function settingsTab() {
   return h('div.settings',
     h('h3', 'Bank’s cash'),
     preGame()
-      ? h('p.small', `Set when Round 1 starts: players × $100 × 75% (now ${money(bankStartFor(playersList(game).length))}). It can’t be changed.`)
+      ? bankControl()
       : h('p.small', `Started with ${money(bank().start)} for ${bank().players} players. Now ${money(bank().cash)}. It only goes down when people take money out, and it can’t be changed.`),
     h('h3', 'Late arrivals'),
     h('p.small', 'Nobody new can join after Round 1 starts. A student whose computer dies can type the same code and name to get their own seat back.'),

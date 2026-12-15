@@ -460,3 +460,7 @@ table.ledger th.x { color: var(--red); }
 .stamp-wrap { text-align: center; margin-top: 2.6rem; }
 .stamp-wrap .stamp { position: relative; top: auto; left: auto; display: inline-block; transform: rotate(-6deg); animation: stamp-in .35s cubic-bezier(.2, 1.6, .5, 1); }
 @keyframes stamp-in { from { transform: rotate(-6deg) scale(2.2); opacity: 0; } }
+
+/* Starting-cash control on the host desk */
+.bank-control .bank-opt { align-items: center; gap: .5rem; margin: .35rem 0; flex-wrap: wrap; }
+.bank-control .bank-opt .check { margin: 0; }
