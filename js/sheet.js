@@ -8,7 +8,8 @@ export const DETAIL_HEAD = [
 ];
 
 // players: list of {pid, name} in seat order. bills: {pid: round}. results: game.results.
-export function detailRows(players, bills, results) {
+// billsAt: {rN: {pid: round}}, the bill cards as they stood when each round was locked (kept host-only).
+export function detailRows(players, bills, results, billsAt) {
   const rows = [DETAIL_HEAD];
   const seat = Object.fromEntries(players.map((p, i) => [p.pid, i + 1]));
   for (let r = 1; r <= 8; r++) {
@@ -22,7 +23,7 @@ export function detailRows(players, bills, results) {
       const i = line.findIndex((l) => l.pid === p.pid);
       const l = i >= 0 ? line[i] : null;
       rows.push([
-        r, res.crash, seat[p.pid], p.name, (before.bill ?? bills?.[p.pid]) || '', l ? i + 1 : '',
+        r, res.crash, seat[p.pid], p.name, (before.bill ?? billsAt?.['r' + r]?.[p.pid] ?? bills?.[p.pid]) || '', l ? i + 1 : '',
         before.account || 0, before.pocket || 0, res.final?.[p.pid] || '', l ? l.amount : '',
         l ? (l.paid ? 'YES' : 'NO') : '', res.interest?.[p.pid] || 0,
         after.account || 0, after.pocket || 0,

@@ -292,7 +292,7 @@ h3.danger { color: var(--red); }
 
 .final { list-style: none; counter-reset: f; padding: 0; margin: .6rem 0 1rem; }
 .final li { counter-increment: f; display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .35em 0; border-bottom: 1px solid var(--paper-3); }
-.final li::before { content: counter(f) '.'; font-family: var(--mono); color: var(--muted); width: 2em; }
+.final li::before { content: attr(data-rank) '.'; font-family: var(--mono); color: var(--muted); width: 2em; }
 .final li span:first-of-type { flex: 1; }
 .final li .fig { font: 700 1rem var(--mono); }
 .final li.win { font-weight: 700; }

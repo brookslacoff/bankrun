@@ -245,7 +245,7 @@ function finalBoard() {
     h('h1.headline', crashes ? `Bank Failed ${crashes === 1 ? 'Once' : crashes + ' Times'}` : 'The Bank Held'),
     h('p.deck', crashes ? 'The class did not make it through all eight rounds without a crash.' : 'The class made it through all eight rounds without a crash.'),
     h('div.final-cols',
-      h('ol.final.big', ps.map((p) => h('li' + (E.scoreOf(p) === top ? '.win' : ''), h('span', p.name), h('span.fig', money(E.scoreOf(p)))))),
+      h('ol.final.big', ps.map((p) => h('li' + (E.scoreOf(p) === top ? '.win' : ''), { 'data-rank': 1 + ps.filter((q) => E.scoreOf(q) > E.scoreOf(p)).length }, h('span', p.name), h('span.fig', money(E.scoreOf(p)))))),
       h('div.scroll-x', h('table.ledger.projector',
         h('thead', h('tr', h('th.l', 'Depositor'), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h('th' + (game.results?.[rk(n)]?.crashed ? '.x' : ''), 'R' + n)), h('th', 'Score'))),
         h('tbody', ps.map((p) => h('tr',

@@ -31,7 +31,7 @@ let busy = false;
 async function once(fn) {
   if (busy) return;
   busy = true;
-  try { await fn(); } catch (err) { console.error(err); toast('That did not go through. Try again.', 'bad'); } finally { busy = false; }
+  try { await fn(); } catch (err) { console.error(err); toast('That did not go through. Try again.', 'bad'); } finally { setTimeout(() => { busy = false; }, 450); }
 }
 const at = (...steps) => steps.includes(game?.step);
 // Waiting room and the rules slideshow both come before Round 1: players can still join, nothing is dealt yet.
@@ -221,7 +221,7 @@ async function startGame() {
   const upd = {
     'game/status': 'playing', 'game/round': 1, 'game/step': 'intro', 'game/crash': crash,
     'game/results': null, 'game/reveal': null, 'game/calling': null, 'game/openKey': null,
-    'game/timer': null, 'game/paused': null, 'game/startedAt': be.now(), 'game/slide': null,
+    'game/timer': null, 'game/paused': null, 'game/startedAt': be.now(), 'game/slide': null, 'game/endedFrom': null,
     choices: null, 'hostData/bills': dealt, 'hostData/rumors': null, private: null,
   };
   for (const p of ps) {
@@ -263,7 +263,7 @@ function jumpTo(n) {
   const r = round();
   const upd = { ...roundReset(n), [`choices/${rk(n)}`]: null };
   if (n <= r) for (let k = n; k <= 8; k++) { upd[`game/results/${rk(k)}`] = null; upd[`choices/${rk(k)}`] = null; }
-  if (game.status === 'ended') upd['game/status'] = 'playing';
+  if (game.status === 'ended') { upd['game/status'] = 'playing'; upd['game/endedFrom'] = null; }
   return up(upd);
 }
 
@@ -279,6 +279,9 @@ function startTalk() {
   return up({ 'game/step': 'talk', 'game/timer': { endsAt: be.now() + secs * 1000, dur: secs, label: 'Talk time' } });
 }
 
+// While paused, choices stay shut: the key waits in pausedKey until Resume.
+const openKeyFor = (k) => (game.paused ? { 'game/pausedKey': k, 'game/openKey': null } : { 'game/openKey': k });
+
 function openChoices() {
   if (!at('intro', 'talk')) return;
   if (game.step === 'intro' && !rumorCheck()) return;
@@ -287,12 +290,12 @@ function openChoices() {
     const order = E.shuffle(plist().filter(E.isActive).map((p) => p.pid));
     if (!order.length) return up({ 'game/step': 'called', 'game/timer': null, 'game/openedAt': be.now() });
     return up({
-      'game/step': 'calling', 'game/openKey': rk(r), 'game/timer': null, 'game/openedAt': be.now(),
+      'game/step': 'calling', ...openKeyFor(rk(r)), 'game/timer': null, 'game/openedAt': be.now(),
       'game/calling': { order, index: 0, uid: pById(order[0]).uid, log: null },
       [`choices/${rk(r)}`]: null,
     });
   }
-  return up({ 'game/step': 'choosing', 'game/openKey': rk(r), 'game/timer': null, 'game/openedAt': be.now() });
+  return up({ 'game/step': 'choosing', ...openKeyFor(rk(r)), 'game/timer': null, 'game/openedAt': be.now() });
 }
 
 async function lockAndReveal() {
@@ -305,6 +308,8 @@ async function lockAndReveal() {
     raw = { ...(game.calling.log || {}) };
     order = game.calling.order || [];
   } else {
+    // A student may have tapped a moment ago: read the newest choices from the server first.
+    try { const fresh = await be.get(`${G}/choices/${rk(r)}`); if (fresh) choices[rk(r)] = { ...(choices[rk(r)] || {}), ...fresh }; } catch { /* use what we have */ }
     for (const p of plist()) {
       const c = choices[rk(r)]?.[p.uid];
       if (c) raw[p.pid] = c;
@@ -314,7 +319,7 @@ async function lockAndReveal() {
   const before = {};
   const after = {};
   for (const pid of Object.keys(players)) {
-    before[pid] = { account: players[pid].account, pocket: players[pid].pocket, out: players[pid].out, bill: players[pid].bill || null };
+    before[pid] = { account: players[pid].account, pocket: players[pid].pocket, out: players[pid].out };
     after[pid] = { account: res.after[pid].account || 0, pocket: res.after[pid].pocket || 0, out: !!res.after[pid].out };
   }
   await up({
@@ -323,6 +328,8 @@ async function lockAndReveal() {
       crashIndex: res.crashIndex, interest: res.interest, final: res.final, byPlayer: res.byPlayer,
       before, after, applied: false,
     },
+    // Bill cards as they stood this round, for the checker. Kept in hostData so students can't read them.
+    [`hostData/billsAt/${rk(r)}`]: Object.keys(bills()).length ? { ...bills() } : null,
     'game/step': 'paying', 'game/reveal': { shown: 0, auto: false, at: be.now() }, 'game/openKey': null,
     'game/timer': null, 'game/paused': null, 'game/pausedKey': null,
   });
@@ -361,7 +368,16 @@ function nextRound() {
   if (round() >= 8) return endGame();
   return goRound(round() + 1);
 }
-const endGame = () => up({ 'game/status': 'ended', 'game/step': 'ended', 'game/openKey': null, 'game/timer': null, 'game/calling': null });
+// endedFrom remembers where the game was, so a mis-click on "End game" can be taken back.
+const endGame = () => up({ 'game/endedFrom': { step: game.step, calling: game.calling || null }, 'game/status': 'ended', 'game/step': 'ended', 'game/openKey': null, 'game/timer': null, 'game/calling': null, 'game/paused': null, 'game/pausedKey': null, 'game/timerHeld': null });
+
+function backToGame() {
+  const f = game.endedFrom || { step: 'results' };
+  return up({
+    'game/status': 'playing', 'game/step': f.step, 'game/calling': f.calling || null, 'game/endedFrom': null,
+    'game/openKey': ['choosing', 'calling'].includes(f.step) ? rk(round()) : null,
+  });
+}
 
 function undoTarget() {
   const r = round();
@@ -381,7 +397,7 @@ async function undoRound() {
       upd[`game/players/${pid}/out`] = b.out || null;
     }
   }
-  if (game.status === 'ended') upd['game/status'] = 'playing';
+  if (game.status === 'ended') { upd['game/status'] = 'playing'; upd['game/endedFrom'] = null; }
   await up(upd);
   toast(`Round ${r} undone. Balances are back to how they were before it.`);
 }
@@ -390,7 +406,7 @@ async function restartGame() {
   const upd = {
     'game/status': 'lobby', 'game/round': 0, 'game/step': 'lobby', 'game/results': null, 'game/reveal': null,
     'game/calling': null, 'game/openKey': null, 'game/timer': null, 'game/paused': null, 'game/crash': null,
-    'game/pausedKey': null, 'game/timerHeld': null, 'game/slide': null,
+    'game/pausedKey': null, 'game/timerHeld': null, 'game/slide': null, 'game/endedFrom': null,
     ...(game.crashFrozen ? { 'game/crashEdit': null, 'game/crashFrozen': null } : {}),
     choices: null, hostData: null, private: null,
   };
@@ -411,7 +427,7 @@ async function deleteGame() {
 function togglePause() {
   const t = game.timer;
   if (game.paused) {
-    const upd = { 'game/paused': null, 'game/openKey': game.pausedKey || null, 'game/pausedKey': null, 'game/timerHeld': null };
+    const upd = { 'game/paused': null, 'game/resumedAt': be.now(), 'game/openKey': at('choosing', 'calling') ? rk(round()) : null, 'game/pausedKey': null, 'game/timerHeld': null };
     if (game.timerHeld && t && t.pausedLeft != null) upd['game/timer'] = { ...t, endsAt: be.now() + t.pausedLeft, pausedLeft: null };
     return up(upd);
   }
@@ -443,12 +459,20 @@ function setChoiceFor(p, c) {
   return be.set(`${G}/choices/${rk(r)}/${p.uid}`, c);
 }
 
-function useDefaultForCaller() {
+// Correct a choice already called out in Round 4 or 7 (before the line is paid).
+function fixCalled(p, c) {
+  if (!at('calling', 'called') || !game.calling?.order?.includes(p.pid)) return;
+  if (c === 'STAY' && bills()[p.pid] === round()) return toast(`${p.name}'s bill is due, so they cannot STAY.`, 'bad');
+  toast(`${p.name} changed to ${c}.`);
+  return up({ [`game/calling/log/${p.pid}`]: c });
+}
+
+function useDefaultForCaller(forPid) {
   const c = game.calling;
   const pid = c?.order?.[c.index];
-  if (!pid) return;
+  if (!pid || (forPid && forPid !== pid)) return;
   const p = enginePlayers()[pid];
-  advanceCalling(pid, p ? E.defaultChoice(p, round()) : null);
+  return advanceCalling(pid, p ? E.defaultChoice(p, round()) : null);
 }
 
 let lastAdvance = '';
@@ -491,6 +515,7 @@ function takeBackRumor(r, pid) {
 }
 
 async function savePlayer(pid, f) {
+  if (game.step === 'paying') { toast('Finish paying the line first, then edit. Edits now would be overwritten.', 'bad'); return; }
   const p = pById(pid);
   const upd = {
     [`game/players/${pid}/name`]: cleanName(f.name) || p.name,
@@ -553,16 +578,16 @@ function runDriver() {
       if (ch) advanceCalling(pid, ch);
       else if (!p.bot && !presence[p.uid]) {
         // Away players count as STAY (or WITHDRAW with a bill due). Give them a few seconds to reconnect.
-        const key = `away:${game.openedAt}:${c.index}`;
+        const key = `away:${game.openedAt}:${c.index}:${game.paused ? 'p' : ''}${game.resumedAt || ''}`;
         if (!scheduled.has(key)) {
           scheduled.add(key);
           setTimeout(() => {
             const cur = game?.calling;
-            if (game?.step === 'calling' && cur?.index === c.index && !presence[pById(pid)?.uid] && !choices[rk(r)]?.[pById(pid)?.uid]) {
+            if (game?.step === 'calling' && !game.paused && cur?.index === c.index && !presence[pById(pid)?.uid] && !choices[rk(r)]?.[pById(pid)?.uid]) {
               toast(`${p.name} is offline, so they count as ${E.defaultChoice(enginePlayers()[pid], r)}.`);
               useDefaultForCaller();
             }
-          }, 5000);
+          }, 20000);
         }
       } else if (p.bot) {
         const key = `call:${game.openedAt}:${c.index}`;
@@ -581,10 +606,10 @@ function runDriver() {
     const res = game.results?.[rk(r)];
     const shown = game.reveal.shown || 0;
     if (res && shown < (res.line || []).length) {
-      const key = `pay:${game.reveal.at}:${shown}`;
+      const key = `pay:${game.reveal.at}:${shown}:${game.paused ? 'p' : ''}${game.resumedAt || ''}`;
       if (!scheduled.has(key)) {
         scheduled.add(key);
-        setTimeout(() => { if (game?.step === 'paying' && (game.reveal?.shown || 0) === shown) payNext(); }, 1500);
+        setTimeout(() => { if (game?.step === 'paying' && !game.paused && (game.reveal?.shown || 0) === shown) payNext(); }, 1500);
       }
     }
   }
@@ -670,7 +695,7 @@ function sheetRows() {
 }
 const allPlayers = () => Object.entries(game?.players || {}).map(([pid, p]) => ({ pid, ...p }))
   .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0) || a.pid.localeCompare(b.pid));
-const gameDetail = () => detailRows(allPlayers(), bills(), game.results);
+const gameDetail = () => detailRows(allPlayers(), bills(), game.results, hostData.billsAt);
 function toCSV(rows) {
   return rows.map((r) => r.map((v) => {
     const s = safeCell(v);
@@ -916,7 +941,12 @@ function stepBody(r, i, res) {
         h('p.kicker', `Caller ${c.index + 1} of ${c.order.length}`),
         h('div.caller', p ? p.name : '—', p && !online(p) ? h('span.off', ' (offline)') : null),
         h('p.muted.small', p?.bot ? 'Test player is choosing…' : 'Waiting for them to choose on their screen.'),
-        h('button.btn', { onclick: useDefaultForCaller }, `Use default for ${p?.name || 'them'}`),
+        p && !p.bot && h('div.row.caller-pick', h('span.muted.small', 'Heard them say it? Set it: '),
+          E.CHOICES.map((ch) => h('button.btn.small-btn', {
+            disabled: ch === 'STAY' && bills()[pid] === round(),
+            onclick: () => once(async () => { if (game.calling?.order?.[game.calling.index] === pid) await setChoiceFor({ ...p, pid }, ch); }),
+          }, ch))),
+        h('button.btn', { onclick: () => once(async () => useDefaultForCaller(pid)) }, `Use default for ${p?.name || 'them'}`),
         callLog(c),
       );
     }
@@ -969,11 +999,15 @@ function endedPanel() {
     h('p.kicker', 'After Round 8 every account is paid in full'),
     h('h2', 'Final scores'),
     h('p', crashes ? `The bank crashed ${crashes} time${crashes > 1 ? 's' : ''}. The class goal was not met.` : 'No crashes. The class met its goal.'),
-    h('ol.final', ps.map((p) => h('li' + (E.scoreOf(p) === top ? '.win' : ''), h('span', p.name), h('span.fig', money(E.scoreOf(p)))))),
+    h('ol.final', ps.map((p) => h('li' + (E.scoreOf(p) === top ? '.win' : ''), { 'data-rank': 1 + ps.filter((q) => E.scoreOf(q) > E.scoreOf(p)).length }, h('span', p.name), h('span.fig', money(E.scoreOf(p)))))),
     h('div.row',
       h('button.btn.primary', { onclick: () => downloadCSV('final') }, 'Download spreadsheet'),
       h('button.btn', { onclick: () => { if (confirm('Start over with the same players?')) restartGame(); } }, 'Play again'),
     ),
+    h('p.small.muted', 'Ended by mistake? ',
+      h('button.link', { onclick: () => once(backToGame) }, `Go back to Round ${round()}`),
+      ' · ',
+      h('button.link.danger', { onclick: () => { const u = undoTarget(); if (confirm(`Undo Round ${u}? Everyone's money goes back to how it was at the start of Round ${u}, and its choices are cleared.`)) once(undoRound); } }, `Undo Round ${undoTarget()}`)),
   );
 }
 
@@ -1012,8 +1046,16 @@ function playersPanel() {
         let cell = null;
         if (playing && showChoice) {
           if (!E.isActive(p) && !res) cell = h('span.muted', p.out ? 'done' : '$0');
-          else if (game.step === 'choosing' || game.step === 'intro' || game.step === 'talk') cell = choicePicker(p, raw, due);
-          else if (game.step === 'calling' || game.step === 'called') cell = raw ? h('span.tag.' + raw.toLowerCase(), raw) : h('span.muted', '…');
+          else if (game.step === 'choosing' || ((game.step === 'intro' || game.step === 'talk') && info().mode !== 'called')) cell = choicePicker(p, raw, due);
+          else if (game.step === 'intro' || game.step === 'talk') cell = h('span.muted', 'called');
+          else if (game.step === 'calling' || game.step === 'called') {
+            // Called rounds: the banker can correct anyone already called, or set the current caller.
+            const idx = game.calling?.order?.indexOf(p.pid) ?? -1;
+            const ci = game.step === 'called' ? Infinity : game.calling.index;
+            if (idx >= 0 && idx < ci) cell = choicePicker(p, raw, due, (c) => once(() => fixCalled(p, c)));
+            else if (idx >= 0 && idx === ci && !p.bot) cell = choicePicker(p, raw, due);
+            else cell = raw ? h('span.tag.' + raw.toLowerCase(), raw) : h('span.muted', '…');
+          }
           else if (res) {
             const f = res.final?.[p.pid];
             cell = f ? h('span.tag.' + f.toLowerCase(), f, line && !line.paid ? ' ✗' : '') : h('span.muted', '—');
@@ -1027,7 +1069,10 @@ function playersPanel() {
           h('td.num', money(p.pocket)),
           playing && h('td.num.b', money(E.scoreOf(p))),
           playing && showChoice && h('td', cell),
-          h('td', h('button.link', { onclick: () => { ui.editing = p.pid; render(); } }, 'Edit')),
+          h('td', h('button.link', { onclick: () => {
+            if (game.step === 'paying') return toast('Finish paying the line first, then edit. Edits now would be overwritten.', 'bad');
+            ui.editing = p.pid; render();
+          } }, 'Edit')),
         );
       })),
     ),
@@ -1035,11 +1080,11 @@ function playersPanel() {
   );
 }
 
-function choicePicker(p, raw, due) {
+function choicePicker(p, raw, due, onPick) {
   return h('span.picker', E.CHOICES.map((c) => h('button.pick' + (raw === c ? '.on.' + c.toLowerCase() : ''), {
     title: `Set ${p.name} to ${c}`,
     disabled: c === 'STAY' && due,
-    onclick: () => setChoiceFor(p, c),
+    onclick: () => (onPick ? onPick(c) : setChoiceFor(p, c)),
   }, c[0])));
 }
 
